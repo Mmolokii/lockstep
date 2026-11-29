@@ -8,6 +8,8 @@ export interface SyncConfig {
   authTimeoutMs: number;
   maxMessageBytes: number;
   maxDocBytes: number;
+  ratePerSecond: number;
+  rateBurst: number;
   publicKeys: Map<string, KeyObject>;
 }
 
@@ -34,6 +36,8 @@ export function loadConfig(env: Env): SyncConfig {
     authTimeoutMs: integer(env, "SYNC_AUTH_TIMEOUT_MS", DEFAULTS.authTimeoutMs, 1),
     maxMessageBytes: integer(env, "SYNC_MAX_MESSAGE_BYTES", DEFAULTS.maxMessageBytes, 1),
     maxDocBytes: integer(env, "SYNC_MAX_DOC_BYTES", DEFAULTS.maxDocBytes, 1),
+    ratePerSecond: integer(env, "SYNC_RATE_PER_SEC", DEFAULTS.ratePerSecond, 1),
+    rateBurst: integer(env, "SYNC_RATE_BURST", DEFAULTS.rateBurst, 1),
     publicKeys: parsePublicKeys(keys),
   };
   if (config.port > 65_535) throw new Error(`SYNC_PORT must be ≤ 65535, got ${config.port}`);

@@ -10,7 +10,7 @@ import {
 } from "@lockstep/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { Connection, type Peer } from "./connection.ts";
+import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
 import { RoomRegistry } from "./room.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { createTokenVerifier, type TokenRole } from "./tokens.ts";
@@ -38,21 +38,24 @@ class FakePeer implements Peer {
 
 let rooms: RoomRegistry;
 beforeEach(() => {
-  rooms = new RoomRegistry();
+  rooms = new RoomRegistry(1000);
 });
 afterEach(() => {
   vi.useRealTimers();
 });
 
-function connect(docId = DOC) {
+function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
   const peer = new FakePeer();
   const connection = new Connection({
     docId,
     peer,
     rooms,
     verifier,
-    maxDocBytes: 1000,
     authTimeoutMs: 5000,
+    maxMessageBytes: 4096,
+    ratePerSecond: 1000,
+    rateBurst: 1000,
+    ...limits,
   });
   const receive = (message: Message) => connection.receive(encode(message), true);
   return { peer, connection, receive };
@@ -508,6 +511,186 @@ describe("awareness (#34)", () => {
       a.receive({ type: "awareness", update: presence(99, 1) });
       expect(errors(a.peer)).toEqual(["client ID differs from the one this connection bound"]);
       expect(b.peer.sent).toEqual([]);
+    });
+  });
+});
+
+describe("limits (#35)", () => {
+  function openedWith(limits: Partial<ConnectionOptions>, role: TokenRole = "editor") {
+    const c = connect(DOC, limits);
+    c.receive(auth(tokenFor(keys, DOC, role)));
+    c.peer.sent.length = 0;
+    return c;
+  }
+
+  describe("message size", () => {
+    // Big enough for the auth frame (a signed token is ~250 bytes).
+    const LIMIT = 1024;
+    /** A valid awareness frame of exactly `size` bytes. */
+    function frameOf(size: number): Uint8Array {
+      for (let pad = 0; pad < size; pad++) {
+        const update = encodeAwarenessUpdate([
+          { clientID: 1, clock: 1, state: JSON.stringify("p".repeat(pad)) },
+        ]);
+        const frame = encode({ type: "awareness", update });
+        if (frame.length === size) return frame;
+      }
+      throw new Error(`no frame of ${size} bytes`);
+    }
+
+    it("closes with 4413 on a frame over the limit, before decoding it", () => {
+      const { peer, connection } = openedWith({ maxMessageBytes: LIMIT });
+      connection.receive(new Uint8Array(LIMIT + 1).fill(0xff), true);
+      expect(peer.closedWith).toEqual({
+        code: CloseCode.TooLarge,
+        reason: `message of ${LIMIT + 1} bytes exceeds ${LIMIT}`,
+      });
+    });
+
+    it("accepts a frame exactly at the limit", () => {
+      const { peer, connection } = openedWith({ maxMessageBytes: LIMIT });
+      connection.receive(frameOf(LIMIT), true);
+      expect(peer.closedWith).toBeUndefined();
+    });
+
+    it("applies before auth too", () => {
+      const { peer, connection } = connect(DOC, { maxMessageBytes: 8 });
+      connection.receive(new Uint8Array(9), true);
+      expect(peer.closedWith?.code).toBe(CloseCode.TooLarge);
+    });
+  });
+
+  describe("rate (token bucket)", () => {
+    it("allows a burst, then closes with 4429", () => {
+      const t = 0;
+      const { peer, receive } = openedWith({ ratePerSecond: 10, rateBurst: 5, now: () => t });
+      // auth used one token; 4 remain.
+      for (let i = 0; i < 4; i++) receive({ type: "ping", nonce: i });
+      expect(peer.closedWith).toBeUndefined();
+      receive({ type: "ping", nonce: 99 });
+      expect(peer.closedWith).toEqual({
+        code: CloseCode.RateLimited,
+        reason: "rate limit exceeded",
+      });
+    });
+
+    it("refills at the configured rate", () => {
+      let t = 0;
+      const { peer, receive } = openedWith({ ratePerSecond: 10, rateBurst: 2, now: () => t });
+      receive({ type: "ping", nonce: 1 }); // auth + this ping empty the bucket
+      t += 100; // 10/s → one token per 100 ms
+      receive({ type: "ping", nonce: 2 });
+      expect(peer.closedWith).toBeUndefined();
+      t += 50;
+      receive({ type: "ping", nonce: 3 });
+      expect(peer.closedWith?.code).toBe(CloseCode.RateLimited);
+    });
+
+    it("never refills past the burst", () => {
+      let t = 0;
+      const { peer, receive } = openedWith({ ratePerSecond: 10, rateBurst: 3, now: () => t });
+      t += 60_000; // a minute idle would be 600 tokens without the cap
+      for (let i = 0; i < 3; i++) receive({ type: "ping", nonce: i });
+      expect(peer.closedWith).toBeUndefined();
+      receive({ type: "ping", nonce: 3 });
+      expect(peer.closedWith?.code).toBe(CloseCode.RateLimited);
+    });
+
+    it("counts every message, including malformed ones", () => {
+      const { peer, connection } = connect(DOC, { ratePerSecond: 1, rateBurst: 1, now: () => 0 });
+      connection.receive(new Uint8Array([0xff]), true);
+      expect(peer.closedWith?.code).toBe(CloseCode.MalformedMessage);
+      const flood = connect(DOC, { ratePerSecond: 1, rateBurst: 1, now: () => 0 });
+      flood.receive(auth(tokenFor(keys, DOC)));
+      flood.connection.receive(new Uint8Array([0xff]), true);
+      expect(flood.peer.closedWith?.code).toBe(CloseCode.RateLimited);
+    });
+
+    it("uses the real clock by default", () => {
+      const { peer, receive } = openedWith({ ratePerSecond: 1, rateBurst: 2 });
+      receive({ type: "ping", nonce: 1 });
+      expect(peer.closedWith).toBeUndefined();
+    });
+  });
+
+  describe("document size", () => {
+    // rooms are created with maxDocBytes 1000 in this file.
+    it("closes with 4413 and applies nothing when an update would take the document over", () => {
+      const { peer, receive } = openedWith({});
+      const before = Y.encodeStateVector(rooms.get(DOC).doc);
+      receive({ type: "sync-update", update: insertUpdate("x".repeat(1200)) });
+      expect(peer.closedWith).toEqual({
+        code: CloseCode.TooLarge,
+        reason: "document would exceed 1000 bytes; update not applied",
+      });
+      expect(Y.encodeStateVector(rooms.get(DOC).doc)).toEqual(before);
+    });
+
+    it("rejects a step 2 that would take the document over too (a large offline edit)", () => {
+      const { peer, receive } = openedWith({});
+      receive({ type: "sync-step2", update: insertUpdate("y".repeat(1200)) });
+      expect(peer.closedWith?.code).toBe(CloseCode.TooLarge);
+    });
+
+    it("accepts edits up to the limit, measured exactly", () => {
+      const { peer, receive } = openedWith({});
+      const client = new Y.Doc();
+      receive({ type: "sync-update", update: insertUpdate("a".repeat(900), client) });
+      expect(peer.closedWith).toBeUndefined();
+      expect(rooms.get(DOC).docBytes()).toBeLessThanOrEqual(1000);
+      receive({ type: "sync-update", update: insertUpdate("b".repeat(200), client) });
+      expect(peer.closedWith?.code).toBe(CloseCode.TooLarge);
+      expect(rooms.get(DOC).doc.getText("content").toString()).toBe("a".repeat(900));
+    });
+
+    it("still accepts a delete near the limit, measured exactly on a copy", () => {
+      const { peer, receive } = openedWith({});
+      const client = new Y.Doc();
+      const text = client.getText("content");
+      // Measured sizes (Yjs 13.6.33): 930 characters encode to 951 bytes. 30 more
+      // is a 48-byte update, under the 50-byte re-measure step, so the estimate
+      // becomes 951 + 48 = 999. The 14-byte delete takes the estimate to 1,013,
+      // over the limit, so the server measures a copy exactly: 110 bytes. Accepted.
+      receive({ type: "sync-update", update: insertUpdate("a".repeat(930), client) });
+      receive({ type: "sync-update", update: insertUpdate("b".repeat(30), client) });
+      const before = Y.encodeStateVector(client);
+      text.delete(0, 900);
+      const deletion = Y.encodeStateAsUpdate(client, before);
+      receive({ type: "sync-update", update: deletion });
+      expect(peer.closedWith).toBeUndefined();
+      expect(rooms.get(DOC).doc.getText("content").toString()).toBe(text.toString());
+      expect(rooms.get(DOC).docBytes()).toBeLessThan(200);
+    });
+
+    it("rejects scattered deletes that grow the encoded document past the limit", () => {
+      // Deleting every other character splits one run of text into hundreds of
+      // pieces: 940 characters encode to 961 bytes, and to 6,768 after 300
+      // scattered deletes. The limit is on the encoded state, so this is refused.
+      const { peer, receive } = openedWith({});
+      const client = new Y.Doc();
+      const text = client.getText("content");
+      receive({ type: "sync-update", update: insertUpdate("a".repeat(940), client) });
+      const before = Y.encodeStateVector(client);
+      client.transact(() => {
+        for (let i = 0; i < 300; i++) text.delete(i, 1);
+      });
+      receive({ type: "sync-update", update: Y.encodeStateAsUpdate(client, before) });
+      expect(peer.closedWith?.code).toBe(CloseCode.TooLarge);
+      expect(rooms.get(DOC).doc.getText("content").toString()).toBe("a".repeat(940));
+    });
+
+    it("re-announces doc-meta to every member when the size moves by 5% of the limit", () => {
+      const a = openedWith({});
+      const b = openedWith({});
+      const client = new Y.Doc();
+      a.receive({ type: "sync-update", update: insertUpdate("a".repeat(10), client) });
+      expect(b.peer.types()).toEqual(["sync-update"]);
+      a.receive({ type: "sync-update", update: insertUpdate("b".repeat(60), client) });
+      const meta = (p: FakePeer) => p.sent.filter((m) => m.type === "doc-meta");
+      expect(meta(a.peer)).toEqual([
+        { type: "doc-meta", docBytes: rooms.get(DOC).docBytes(), maxDocBytes: 1000 },
+      ]);
+      expect(meta(b.peer)).toEqual(meta(a.peer));
     });
   });
 });

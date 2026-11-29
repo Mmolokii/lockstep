@@ -15,9 +15,19 @@ export interface RoomMember {
  */
 export class Room {
   readonly doc = new Y.Doc();
+  readonly maxDocBytes: number;
   private readonly members = new Set<RoomMember>();
+  /** The encoded document size at the last exact measurement. */
+  private measuredBytes: number;
+  /** Bytes of updates applied since then: an upper bound on growth, since deletes count too. */
+  private pendingBytes = 0;
+  /** The size in the last doc-meta broadcast. */
+  private announcedBytes: number;
 
-  constructor() {
+  constructor(maxDocBytes: number) {
+    this.maxDocBytes = maxDocBytes;
+    this.measuredBytes = Y.encodeStateAsUpdate(this.doc).length;
+    this.announcedBytes = this.measuredBytes;
     // Every applied update goes to everyone except the connection it came from,
     // which is passed as the transaction origin.
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -83,6 +93,54 @@ export class Room {
     return this.members.size;
   }
 
+  /** The document's exact encoded size. Costs O(document), so it's called sparingly. */
+  docBytes(): number {
+    this.measuredBytes = Y.encodeStateAsUpdate(this.doc).length;
+    this.pendingBytes = 0;
+    return this.measuredBytes;
+  }
+
+  /**
+   * Applies a client's update unless the document would exceed maxDocBytes.
+   * Throws if the update is malformed (the caller closes with 4400).
+   *
+   * While the cheap estimate (last exact size + bytes since) stays under the
+   * limit, the update is applied directly. Near the limit, it's applied to a
+   * throwaway copy first and the result measured exactly, so an edit that
+   * shrinks the document, such as a delete, is still accepted at the limit.
+   */
+  apply(update: Uint8Array, origin: RoomMember): "applied" | "too-large" {
+    const step = Math.max(1, Math.ceil(this.maxDocBytes * 0.05));
+    if (this.measuredBytes + this.pendingBytes + update.length > this.maxDocBytes) {
+      const trial = new Y.Doc();
+      try {
+        Y.applyUpdate(trial, Y.encodeStateAsUpdate(this.doc));
+        Y.applyUpdate(trial, update);
+        const size = Y.encodeStateAsUpdate(trial).length;
+        if (size > this.maxDocBytes) return "too-large";
+      } finally {
+        trial.destroy();
+      }
+      Y.applyUpdate(this.doc, update, origin);
+      this.docBytes();
+    } else {
+      Y.applyUpdate(this.doc, update, origin);
+      this.pendingBytes += update.length;
+      if (this.pendingBytes >= step) this.docBytes();
+    }
+    // RFC 0001: doc-meta again whenever the size has moved by 5% of the limit.
+    if (Math.abs(this.measuredBytes - this.announcedBytes) >= step) {
+      this.announcedBytes = this.measuredBytes;
+      const frame = encode({
+        type: "doc-meta",
+        docBytes: this.measuredBytes,
+        maxDocBytes: this.maxDocBytes,
+      });
+      for (const member of this.members) member.deliver(frame);
+    }
+    return "applied";
+  }
+
   stateVector(): Uint8Array {
     return Y.encodeStateVector(this.doc);
   }
@@ -90,12 +148,17 @@ export class Room {
 
 export class RoomRegistry {
   private readonly rooms = new Map<string, Room>();
+  private readonly maxDocBytes: number;
+
+  constructor(maxDocBytes: number) {
+    this.maxDocBytes = maxDocBytes;
+  }
 
   /** The room for `docId`, created on first use. */
   get(docId: string): Room {
     let room = this.rooms.get(docId);
     if (room === undefined) {
-      room = new Room();
+      room = new Room(this.maxDocBytes);
       this.rooms.set(docId, room);
     }
     return room;
