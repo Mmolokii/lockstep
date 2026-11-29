@@ -20,7 +20,7 @@ All messages use [`lib0`](https://github.com/dmonad/lib0) encoding (as Yjs does)
 
 | Notation | Meaning |
 |---|---|
-| `varUint` | Unsigned LEB128 integer, at most 2^53 − 1 |
+| `varUint` | Unsigned LEB128 integer, at most 2^53 − 1, in its shortest form (padded encodings such as `80 00` are rejected) |
 | `varUint8Array` | `varUint(length)` followed by that many bytes |
 | `varString` | UTF-8 bytes encoded as a `varUint8Array` |
 
@@ -33,6 +33,9 @@ The decoder never throws. It returns `{ ok: true, message }` or `{ ok: false, er
 - `too-long`
 - `invalid-utf8`
 - `trailing-bytes`
+- `unsupported-version`: an `auth` whose `protocolVersion` this decoder doesn't speak. The rest of the frame isn't read, because it's another version's layout. Closes with **4426**; every other kind closes with 4400.
+
+Each error carries the byte `offset` where decoding stopped. It's safe to log; the frame itself is not.
 
 ## Message types
 

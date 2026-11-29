@@ -16,7 +16,11 @@
   "devDependencies": {
     "@types/node": "^24.19.3",
     "@vitest/coverage-v8": "5.1.2",
+    "fast-check": "4.11.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "lib0": "0.2.120"
   }
 }

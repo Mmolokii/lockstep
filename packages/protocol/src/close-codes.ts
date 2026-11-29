@@ -1,17 +1,20 @@
 /**
  * WebSocket close codes used by Lockstep. These values are part of the public
- * wire contract (see docs/protocol.md) and must never be renumbered.
- *
- * Placeholder for M0: M3 adds the client behaviour for each code.
+ * wire contract (RFC 0001, docs/protocol.md) and must never be renumbered.
  */
 export const CloseCode = {
   Normal: 1000,
+  /** Sent by the `ws` library for a frame above its `maxPayload`; clients treat it as TooLarge. */
+  MessageTooBig: 1009,
   ServiceRestart: 1012,
+  /** Slow consumer: the server's send buffer for this socket passed its limit. */
+  TryAgainLater: 1013,
   MalformedMessage: 4400,
   InvalidToken: 4401,
   Forbidden: 4403,
   RoomNotFound: 4404,
   TooLarge: 4413,
+  UnsupportedVersion: 4426,
   RateLimited: 4429,
 } as const;
 
