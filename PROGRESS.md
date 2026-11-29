@@ -76,7 +76,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 
 ## Known issues
 
-_None._
+- **Yjs can leave out-of-order updates pending** (#131, [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md)). It's repaired by the state-vector exchange every client does on connect. Cross-tab sync only exchanges state vectors when a tab opens, so it stays exposed until #132
 
 ## Delivery pipeline (Cycle 1): merged
 
