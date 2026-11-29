@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { type DecodeError, decode } from "./decode.ts";
 import { encode } from "./encode.ts";
 import { Limits, type Message, PROTOCOL_VERSION, sender } from "./messages.ts";
+import { messageArbitrary } from "./testing/arbitraries.ts";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
@@ -47,41 +48,9 @@ describe("round trip", () => {
     expect(new Set(examples.map((m) => m.type)).size).toBe(11);
   });
 
-  const blob = fc.uint8Array({ maxLength: 64 }).map((a) => new Uint8Array(a));
-  const uint = fc.maxSafeNat();
-  const nonce = fc.integer({ min: 0, max: Limits.nonceMax });
-  const traceId = fc.stringMatching(/^[A-Za-z0-9-]{0,64}$/);
-  const token = fc.string({ minLength: 1, maxLength: 1000, unit: "binary" });
-  const message: fc.Arbitrary<Message> = fc.oneof(
-    blob.map((stateVector) => ({ type: "sync-step1" as const, stateVector })),
-    blob.map((u) => ({ type: "sync-step2" as const, update: u })),
-    blob.map((u) => ({ type: "sync-update" as const, update: u })),
-    blob.map((u) => ({ type: "awareness" as const, update: u })),
-    fc.record({
-      type: fc.constant("auth" as const),
-      protocolVersion: fc.constant(PROTOCOL_VERSION),
-      token,
-      traceId,
-    }),
-    fc.record({
-      type: fc.constant("auth-ok" as const),
-      protocolVersion: uint,
-      role: fc.constantFrom(0 as const, 1 as const),
-    }),
-    blob.map((stateVector) => ({ type: "ack" as const, stateVector })),
-    fc.record({
-      type: fc.constant("error" as const),
-      code: uint,
-      detail: fc.string({ maxLength: 64, unit: "binary" }),
-    }),
-    nonce.map((n) => ({ type: "ping" as const, nonce: n })),
-    nonce.map((n) => ({ type: "pong" as const, nonce: n })),
-    fc.record({ type: fc.constant("doc-meta" as const), docBytes: uint, maxDocBytes: uint }),
-  );
-
   it("holds for generated messages, and re-encoding gives the same bytes", () => {
     fc.assert(
-      fc.property(message, (m) => {
+      fc.property(messageArbitrary, (m) => {
         const encoded = encode(m);
         const decoded = decode(encoded);
         expect(decoded).toEqual({ ok: true, message: m });

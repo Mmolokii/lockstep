@@ -3,7 +3,7 @@
   "packages": {
     "packages/protocol": {
       "coverage": "critical",
-      "scripts": ["typecheck", "test", "test:coverage"]
+      "scripts": ["typecheck", "test", "test:coverage", "test:fuzz"]
     },
     "packages/sync-client": {
       "coverage": "critical",
@@ -39,14 +39,7 @@
       "scripts": ["typecheck", "test:e2e"]
     }
   },
-  "pending": [
-    {
-      "path": "packages/protocol",
-      "script": "test:fuzz",
-      "issue": 32,
-      "reason": "Protocol fuzz suite arrives with the decoder"
-    }
-  ],
+  "pending": [],
   "sameImages": {
     "$comment": "CI service containers must run the same images as local docker compose.",
     "workflow": ".github/workflows/ci.yml",
