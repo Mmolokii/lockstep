@@ -32,3 +32,4 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0013](0013-one-websocket-per-room.md) | One WebSocket per room (protocol v1) | Accepted |
 | [0014](0014-ack-covers-durable-state.md) | `ack` only once the acknowledged state is durable | Accepted |
 | [0015](0015-room-tokens-jws-eddsa.md) | Room tokens: JWS compact, EdDSA, verified with `node:crypto` | Accepted (M3–M4; RFC 0003 may supersede) |
+| [0016](0016-repair-out-of-order-delivery-with-state-vectors.md) | Every path that can reorder Yjs updates ends with a state-vector exchange | Accepted |

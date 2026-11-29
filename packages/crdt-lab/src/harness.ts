@@ -12,6 +12,19 @@ export interface Replica<Msg> {
   /** Messages produced by local edits since the last call. */
   takeOutgoing(): Msg[];
   receive(messages: Msg[]): void;
+  /** Anti-entropy, optional: a summary of what this replica holds (a Yjs state vector). */
+  stateVector?(): Uint8Array;
+  /** Anti-entropy, optional: what a peer with this state vector is missing. */
+  missing?(stateVector: Uint8Array): Msg[];
+}
+
+export interface RunOptions {
+  /**
+   * After the final drain, every replica pulls what it's missing from every
+   * other replica by state vector: the two-step sync. Yjs needs this to repair
+   * updates it left pending after out-of-order delivery (#131, ADR 0016).
+   */
+  readonly exchangeStateVectors?: boolean;
 }
 
 export type ReplicaFactory<Msg> = (index: number) => Replica<Msg>;
@@ -87,7 +100,11 @@ function prng(seed: number): () => number {
  * every in-flight message is delivered in a random order. Returns each
  * replica's final text; the caller asserts they are all equal.
  */
-export function runScenario<Msg>(factory: ReplicaFactory<Msg>, scenario: Scenario): string[] {
+export function runScenario<Msg>(
+  factory: ReplicaFactory<Msg>,
+  scenario: Scenario,
+  options: RunOptions = {},
+): string[] {
   const replicas = Array.from({ length: scenario.replicas }, (_, i) => factory(i));
   // inFlight[i] holds messages sent to replica i and not yet delivered.
   const inFlight: Msg[][] = replicas.map(() => []);
@@ -129,6 +146,17 @@ export function runScenario<Msg>(factory: ReplicaFactory<Msg>, scenario: Scenari
       replica.receive([message as Msg]);
     }
   });
+
+  if (options.exchangeStateVectors) {
+    for (const [i, replica] of replicas.entries()) {
+      if (!replica.stateVector || !replica.missing) {
+        throw new Error("exchangeStateVectors needs replicas with stateVector() and missing()");
+      }
+      for (const [j, peer] of replicas.entries()) {
+        if (i !== j && peer.missing) replica.receive(peer.missing(replica.stateVector()));
+      }
+    }
+  }
 
   return replicas.map((r) => r.text());
 }
