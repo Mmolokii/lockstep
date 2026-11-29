@@ -23,6 +23,11 @@ const verifier = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]));
 class FakePeer implements Peer {
   readonly sent: Message[] = [];
   closedWith: { code: number; reason: string } | undefined;
+  /** What the socket reports as queued; tests raise it to simulate a client that stopped reading. */
+  buffered = 0;
+  bufferedAmount(): number {
+    return this.buffered;
+  }
   send(frame: Uint8Array): void {
     const result = decode(frame);
     if (!result.ok) throw new Error(`server encoded an invalid frame: ${result.error.kind}`);
@@ -53,6 +58,7 @@ function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
     verifier,
     authTimeoutMs: 5000,
     maxMessageBytes: 4096,
+    maxBufferedBytes: 10_000,
     ratePerSecond: 1000,
     rateBurst: 1000,
     ...limits,
@@ -692,5 +698,66 @@ describe("limits (#35)", () => {
       ]);
       expect(meta(b.peer)).toEqual(meta(a.peer));
     });
+  });
+});
+
+describe("backpressure (#36)", () => {
+  it("closes a connection with 1013 once its queued bytes pass the limit, and sends nothing more", () => {
+    const closes: [number, string][] = [];
+    const slow = connect(DOC, { maxBufferedBytes: 10_000, onClose: (c, r) => closes.push([c, r]) });
+    slow.receive(auth(tokenFor(keys, DOC)));
+    const fast = opened();
+    slow.peer.sent.length = 0;
+
+    slow.peer.buffered = 10_000; // exactly at the limit: still fine
+    fast.receive({ type: "sync-update", update: insertUpdate("one") });
+    expect(slow.peer.closedWith).toBeUndefined();
+
+    slow.peer.buffered = 10_001;
+    fast.receive({ type: "sync-update", update: insertUpdate("two") });
+    const reason = "slow consumer: 10001 bytes buffered, limit 10000";
+    expect(slow.peer.closedWith).toEqual({ code: CloseCode.TryAgainLater, reason });
+    expect(closes).toEqual([[CloseCode.TryAgainLater, reason]]);
+
+    const sentBefore = slow.peer.sent.length;
+    fast.receive({ type: "sync-update", update: insertUpdate("three") });
+    expect(slow.peer.sent.length).toBe(sentBefore);
+    expect(rooms.get(DOC).size).toBe(1);
+    expect(fast.peer.closedWith).toBeUndefined();
+  });
+
+  it("checks the connection's own replies too, not only broadcasts", () => {
+    const c = opened();
+    c.peer.buffered = 20_000;
+    c.receive({ type: "ping", nonce: 1 });
+    expect(c.peer.closedWith?.code).toBe(CloseCode.TryAgainLater);
+  });
+
+  it("removes a slow consumer's presence from the room", () => {
+    const slow = opened();
+    const other = opened();
+    slow.receive({
+      type: "awareness",
+      update: encodeAwarenessUpdate([{ clientID: 5, clock: 1, state: "{}" }]),
+    });
+    slow.peer.buffered = 20_000;
+    other.peer.sent.length = 0;
+    other.receive({ type: "sync-update", update: insertUpdate("x") });
+    expect(slow.peer.closedWith?.code).toBe(CloseCode.TryAgainLater);
+    expect(other.peer.sent).toContainEqual({
+      type: "awareness",
+      update: encodeAwarenessUpdate([{ clientID: 5, clock: 2, state: "null" }]),
+    });
+  });
+
+  it("reports server-initiated closes once, and not client-initiated ones", () => {
+    const closes: number[] = [];
+    const c = connect(DOC, { onClose: (code) => closes.push(code) });
+    c.receive({ type: "ping", nonce: 1 });
+    c.receive({ type: "ping", nonce: 2 });
+    expect(closes).toEqual([CloseCode.InvalidToken]);
+    const d = connect(DOC, { onClose: (code) => closes.push(code) });
+    d.connection.dispose();
+    expect(closes).toEqual([CloseCode.InvalidToken]);
   });
 });

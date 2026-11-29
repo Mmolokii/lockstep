@@ -10,6 +10,7 @@ export interface SyncConfig {
   maxDocBytes: number;
   ratePerSecond: number;
   rateBurst: number;
+  maxBufferedBytes: number;
   publicKeys: Map<string, KeyObject>;
 }
 
@@ -38,12 +39,17 @@ export function loadConfig(env: Env): SyncConfig {
     maxDocBytes: integer(env, "SYNC_MAX_DOC_BYTES", DEFAULTS.maxDocBytes, 1),
     ratePerSecond: integer(env, "SYNC_RATE_PER_SEC", DEFAULTS.ratePerSecond, 1),
     rateBurst: integer(env, "SYNC_RATE_BURST", DEFAULTS.rateBurst, 1),
+    maxBufferedBytes: integer(env, "SYNC_MAX_BUFFERED_BYTES", DEFAULTS.maxBufferedBytes, 1),
     publicKeys: parsePublicKeys(keys),
   };
   if (config.port > 65_535) throw new Error(`SYNC_PORT must be ≤ 65535, got ${config.port}`);
   // RFC 0001: any legal document must fit in one step 2.
   if (config.maxMessageBytes < config.maxDocBytes) {
     throw new Error("SYNC_MAX_MESSAGE_BYTES must be at least SYNC_MAX_DOC_BYTES");
+  }
+  // RFC 0001: sending one legal message must never count as a slow consumer.
+  if (config.maxBufferedBytes <= config.maxMessageBytes) {
+    throw new Error("SYNC_MAX_BUFFERED_BYTES must be greater than SYNC_MAX_MESSAGE_BYTES");
   }
   return config;
 }

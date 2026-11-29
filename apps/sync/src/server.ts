@@ -16,11 +16,18 @@ export interface SyncServerOptions {
   maxDocBytes?: number;
   ratePerSecond?: number;
   rateBurst?: number;
+  maxBufferedBytes?: number;
+  /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
+  slowConsumerGraceMs?: number;
+  /** Called when the server closes a connection, with the code and reason (no contents). */
+  onConnectionClosed?: (info: { docId: string; code: number; reason: string }) => void;
 }
 
 export interface SyncServer {
   readonly port: number;
   readonly rooms: RoomRegistry;
+  /** Open WebSockets, including ones closing but not yet destroyed. */
+  socketCount(): number;
   close(): Promise<void>;
 }
 
@@ -31,6 +38,8 @@ export const DEFAULTS = {
   maxDocBytes: 4 * 1024 * 1024,
   ratePerSecond: 60,
   rateBurst: 300,
+  maxBufferedBytes: 8 * 1024 * 1024,
+  slowConsumerGraceMs: 1_000,
 } as const;
 
 const ROOM_PATH = /^\/rooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -57,6 +66,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const maxDocBytes = options.maxDocBytes ?? DEFAULTS.maxDocBytes;
   const ratePerSecond = options.ratePerSecond ?? DEFAULTS.ratePerSecond;
   const rateBurst = options.rateBurst ?? DEFAULTS.rateBurst;
+  const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULTS.maxBufferedBytes;
+  const slowConsumerGraceMs = options.slowConsumerGraceMs ?? DEFAULTS.slowConsumerGraceMs;
   const rooms = new RoomRegistry(maxDocBytes);
 
   // Health and metrics endpoints arrive with #39 and #41.
@@ -88,9 +99,19 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       maxMessageBytes,
       ratePerSecond,
       rateBurst,
+      maxBufferedBytes,
+      onClose: (code, reason) => options.onConnectionClosed?.({ docId, code, reason }),
       peer: {
         send: (frame) => ws.send(frame),
-        close: (code, reason) => ws.close(code, reason),
+        bufferedAmount: () => ws.bufferedAmount,
+        close: (code, reason) => {
+          ws.close(code, reason);
+          if (code === CloseCode.TryAgainLater) {
+            // A client that isn't reading won't read the close frame either. Destroying
+            // the socket is what frees its queued bytes; ws would otherwise wait 30 s.
+            setTimeout(() => ws.terminate(), slowConsumerGraceMs).unref();
+          }
+        },
       },
     });
     ws.on("message", (data, isBinary) => {
@@ -104,6 +125,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   return {
     port,
     rooms,
+    socketCount: () => wss.clients.size,
     close: () =>
       new Promise<void>((resolve) => {
         // Graceful drain with 1012 is #38; this is an immediate stop.

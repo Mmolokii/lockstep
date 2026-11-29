@@ -72,6 +72,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#33**: sync server walking skeleton in `apps/sync`: real signed tokens ([ADR 0015](docs/adr/0015-room-tokens-jws-eddsa.md)), the two-step sync, broadcast and `ack`, plus the authorisation table, over real sockets
 - **#34**: awareness relay. One client ID per connection, so a cursor can't be spoofed. Newcomers get current presence, and a closed socket's presence is removed. Bad updates get `error(awareness-rejected)` and the socket stays open
 - **#35**: limits on message size (4413), document size (4413, the edit isn't applied) and rate (token bucket, 4429), each configurable. Document size is measured on the encoded state; a delete that shrinks the document is accepted even at the limit
+- **#36**: backpressure. A client that stops reading is closed with 1013 once its queue passes `SYNC_MAX_BUFFERED_BYTES`, and its socket is destroyed one second later. In the test it was cut off at 262,296 bytes queued against a 262,144-byte limit
 
 ## Known issues
 
