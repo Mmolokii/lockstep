@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createInterface } from "node:readline";
+import { encodeAwarenessUpdate, type Message, parseAwarenessUpdate } from "@lockstep/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { bundle } from "../build.ts";
@@ -189,6 +190,38 @@ describe("sync server walking skeleton", () => {
     viewer.doc.getText("content").insert(0, "nope ");
     expect(await viewer.closed).toEqual({ code: 4403, reason: "viewer sent an update" });
     expect(server?.rooms.get(DOC).doc.getText("content").toString()).toBe("read me");
+  });
+
+  it("peers see presence join and leave, and a late joiner sees who's there (#34)", async () => {
+    const { port } = await start();
+    const a = join(port);
+    const b = join(port);
+    await Promise.all([a.handshake, b.handshake]);
+    const presenceOf = (m: Message) => {
+      if (m.type !== "awareness") return [];
+      const parsed = parseAwarenessUpdate(m.update);
+      return parsed.ok ? parsed.entries : [];
+    };
+    const sees = (c: TestClient, clientID: number, state: string) =>
+      c.waitFor((m) => presenceOf(m).some((e) => e.clientID === clientID && e.state === state));
+
+    const cursor = JSON.stringify({ user: { name: "Ada" }, cursor: { anchor: 3, head: 3 } });
+    a.send({
+      type: "awareness",
+      update: encodeAwarenessUpdate([{ clientID: a.doc.clientID, clock: 1, state: cursor }]),
+    });
+    await sees(b, a.doc.clientID, cursor);
+
+    const late = join(port);
+    await late.handshake;
+    await sees(late, a.doc.clientID, cursor);
+
+    a.close();
+    await Promise.all([sees(b, a.doc.clientID, "null"), sees(late, a.doc.clientID, "null")]);
+
+    const later = join(port);
+    await later.handshake;
+    expect(later.received.some((m) => m.type === "awareness")).toBe(false);
   });
 
   /** Starts `node <entry>` on port 0 and returns the port from its "listening" line. */

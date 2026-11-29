@@ -2,9 +2,11 @@ import {
   CloseCode,
   type DecodeError,
   decode,
+  ErrorCode,
   encode,
   type Message,
   PROTOCOL_VERSION,
+  parseAwarenessUpdate,
   Role,
   sender,
 } from "@lockstep/protocol";
@@ -29,7 +31,14 @@ export interface ConnectionOptions {
 
 type State =
   | { kind: "awaiting-auth"; timer: ReturnType<typeof setTimeout> }
-  | { kind: "open"; room: Room; role: TokenRole; sentDocMeta: boolean }
+  | {
+      kind: "open";
+      room: Room;
+      role: TokenRole;
+      sentDocMeta: boolean;
+      /** The awareness client ID bound by this connection's first valid awareness update. */
+      awarenessClient?: number;
+    }
   | { kind: "closed" };
 
 function decodeFailure(error: DecodeError): [number, string] {
@@ -123,6 +132,8 @@ export class Connection {
     const role = verified.claims.role === "editor" ? Role.Editor : Role.Viewer;
     this.send({ type: "auth-ok", protocolVersion: PROTOCOL_VERSION, role });
     this.send({ type: "sync-step1", stateVector: room.stateVector() });
+    const presence = room.presenceSnapshot();
+    if (presence !== undefined) this.send({ type: "awareness", update: presence });
   }
 
   private handle(message: Message, open: Extract<State, { kind: "open" }>): void {
@@ -143,9 +154,50 @@ export class Connection {
         this.applyFromClient(message.update, open, "update");
         return;
       case "awareness":
-        // Relay and client-ID binding arrive with #34. Until then presence is dropped.
+        this.relayAwareness(message.update, open);
         return;
     }
+  }
+
+  /**
+   * RFC 0001, Awareness: exactly one entry, for the client ID this connection
+   * bound first. Anything else is dropped with a non-fatal error; presence is
+   * cosmetic, so it never costs the socket.
+   */
+  private relayAwareness(update: Uint8Array, open: Extract<State, { kind: "open" }>): void {
+    const parsed = parseAwarenessUpdate(update);
+    if (!parsed.ok) {
+      this.rejectAwareness(`malformed: ${parsed.reason}`);
+      return;
+    }
+    const [entry, ...rest] = parsed.entries;
+    if (entry === undefined || rest.length > 0) {
+      this.rejectAwareness(`expected 1 entry, got ${parsed.entries.length}`);
+      return;
+    }
+    try {
+      JSON.parse(entry.state);
+    } catch {
+      // Peers JSON.parse every state they receive; one bad state would break their presence.
+      this.rejectAwareness("state is not JSON");
+      return;
+    }
+    if (open.awarenessClient === undefined) {
+      const owner = open.room.awarenessOwner(entry.clientID);
+      if (owner !== undefined && owner !== this) {
+        this.rejectAwareness("client ID belongs to another connection");
+        return;
+      }
+      open.awarenessClient = entry.clientID;
+    } else if (entry.clientID !== open.awarenessClient) {
+      this.rejectAwareness("client ID differs from the one this connection bound");
+      return;
+    }
+    open.room.updatePresence(this, entry);
+  }
+
+  private rejectAwareness(detail: string): void {
+    this.send({ type: "error", code: ErrorCode.AwarenessRejected, detail });
   }
 
   private answerStep1(stateVector: Uint8Array, open: Extract<State, { kind: "open" }>): void {

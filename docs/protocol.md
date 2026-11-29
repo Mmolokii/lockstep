@@ -98,6 +98,7 @@ client                                         server
   │── auth(v, token, traceId) ──────────────────▶│  within 5 s, else 4401
   │◀───────────────────────── auth-ok(v, role) ───│
   │◀──────────────── sync step 1 (server SV) ─────│
+  │◀──────────────── awareness (current presence) │  only if anyone has presence
   │── sync step 1 (client SV) ──────────────────▶│
   │◀──────────────── sync step 2 (client lacks) ──│
   │◀──────────────── doc-meta ────────────────────│
@@ -129,7 +130,10 @@ An `ack` with state vector *S* means two things:
 
 - The first valid awareness update binds the connection's awareness client ID.
 - Every awareness update must contain exactly one entry, for that client ID. Anything else is dropped and answered with `error(awareness-rejected)`; the socket stays open.
-- When the connection closes, the server broadcasts the removal of that client ID.
+- When the connection closes, for any reason, the server broadcasts the removal of that client ID: a `null` state at the next clock.
+- The state must be valid JSON. Peers `JSON.parse` every state they receive.
+- Right after its `sync step 1`, a newcomer receives one `awareness` message holding everyone's current presence. If nobody has any, the server sends none.
+- A client's own `null` state clears its presence, but it keeps its client ID.
 
 ## Heartbeats
 

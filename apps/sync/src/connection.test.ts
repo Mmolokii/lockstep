@@ -1,4 +1,13 @@
-import { CloseCode, decode, encode, type Message, PROTOCOL_VERSION } from "@lockstep/protocol";
+import {
+  CloseCode,
+  decode,
+  ErrorCode,
+  encode,
+  encodeAwarenessUpdate,
+  type Message,
+  PROTOCOL_VERSION,
+  parseAwarenessUpdate,
+} from "@lockstep/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type Peer } from "./connection.ts";
@@ -343,12 +352,162 @@ describe("rooms", () => {
   });
 });
 
-describe("awareness (until #34)", () => {
-  it("is accepted and not relayed", () => {
+describe("awareness (#34)", () => {
+  const presence = (clientID: number, clock: number, state: unknown = { user: { name: "Ada" } }) =>
+    encodeAwarenessUpdate([{ clientID, clock, state: JSON.stringify(state) }]);
+  const entriesIn = (peer: FakePeer) =>
+    peer.sent
+      .filter((m): m is Extract<Message, { type: "awareness" }> => m.type === "awareness")
+      .flatMap((m) => {
+        const parsed = parseAwarenessUpdate(m.update);
+        if (!parsed.ok) throw new Error(parsed.reason);
+        return parsed.entries;
+      });
+  const errors = (peer: FakePeer) =>
+    peer.sent.filter((m) => m.type === "error").map((m) => (m as { detail: string }).detail);
+
+  it("relays a valid update to everyone else, never back to the sender", () => {
+    const a = opened();
+    const b = opened("viewer");
+    a.receive({ type: "awareness", update: presence(11, 1) });
+    expect(a.peer.sent).toEqual([]);
+    expect(entriesIn(b.peer)).toEqual([
+      { clientID: 11, clock: 1, state: '{"user":{"name":"Ada"}}' },
+    ]);
+  });
+
+  it("lets viewers share presence too", () => {
+    const viewer = opened("viewer");
+    const editor = opened();
+    viewer.receive({ type: "awareness", update: presence(21, 1) });
+    expect(viewer.peer.closedWith).toBeUndefined();
+    expect(entriesIn(editor.peer).map((e) => e.clientID)).toEqual([21]);
+  });
+
+  it("sends a newcomer everyone's current presence right after its step 1", () => {
+    const a = opened();
+    a.receive({ type: "awareness", update: presence(11, 1) });
+    a.receive({ type: "awareness", update: presence(11, 2, { user: { name: "Ada L" } }) });
+    const b = opened();
+    b.receive({ type: "awareness", update: presence(12, 1) });
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(late.peer.types()).toEqual(["auth-ok", "sync-step1", "awareness"]);
+    expect(entriesIn(late.peer)).toEqual([
+      { clientID: 11, clock: 2, state: '{"user":{"name":"Ada L"}}' },
+      { clientID: 12, clock: 1, state: '{"user":{"name":"Ada"}}' },
+    ]);
+  });
+
+  it("sends a newcomer no awareness message when nobody has presence", () => {
+    opened();
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(late.peer.types()).toEqual(["auth-ok", "sync-step1"]);
+  });
+
+  it("removes a client's presence when its socket closes, at a higher clock", () => {
     const a = opened();
     const b = opened();
-    a.receive({ type: "awareness", update: new Uint8Array([0]) });
-    expect(a.peer.closedWith).toBeUndefined();
-    expect(b.peer.sent).toEqual([]);
+    a.receive({ type: "awareness", update: presence(11, 5) });
+    b.peer.sent.length = 0;
+    a.connection.dispose();
+    expect(entriesIn(b.peer)).toEqual([{ clientID: 11, clock: 6, state: "null" }]);
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(late.peer.types()).toEqual(["auth-ok", "sync-step1"]);
+  });
+
+  it("removes only the leaving client's presence; others keep theirs", () => {
+    const a = opened();
+    const b = opened();
+    const c = opened();
+    a.receive({ type: "awareness", update: presence(11, 1) });
+    b.receive({ type: "awareness", update: presence(12, 1) });
+    c.peer.sent.length = 0;
+    a.connection.dispose();
+    expect(entriesIn(c.peer)).toEqual([{ clientID: 11, clock: 2, state: "null" }]);
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(entriesIn(late.peer).map((e) => e.clientID)).toEqual([12]);
+  });
+
+  it("removes presence when the server closes the socket too (a viewer's edit)", () => {
+    const viewer = opened("viewer");
+    const other = opened();
+    viewer.receive({ type: "awareness", update: presence(31, 1) });
+    other.peer.sent.length = 0;
+    viewer.receive({ type: "sync-update", update: insertUpdate("x") });
+    expect(viewer.peer.closedWith?.code).toBe(CloseCode.Forbidden);
+    expect(entriesIn(other.peer)).toEqual([{ clientID: 31, clock: 2, state: "null" }]);
+  });
+
+  it("a client's own null state clears its presence; it keeps its client ID", () => {
+    const a = opened();
+    a.receive({ type: "awareness", update: presence(11, 1) });
+    a.receive({ type: "awareness", update: presence(11, 2, null) });
+    a.receive({ type: "awareness", update: presence(12, 3) });
+    expect(errors(a.peer)).toEqual(["client ID differs from the one this connection bound"]);
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(late.peer.types()).toEqual(["auth-ok", "sync-step1"]);
+  });
+
+  it("an older clock doesn't replace newer presence for newcomers", () => {
+    const a = opened();
+    a.receive({ type: "awareness", update: presence(11, 5, { v: "new" }) });
+    a.receive({ type: "awareness", update: presence(11, 3, { v: "old" }) });
+    const late = connect();
+    late.receive(auth(tokenFor(keys, DOC)));
+    expect(entriesIn(late.peer)).toEqual([{ clientID: 11, clock: 5, state: '{"v":"new"}' }]);
+  });
+
+  describe("drops bad updates with error(awareness-rejected) and keeps the socket open", () => {
+    const cases: [string, Uint8Array, string][] = [
+      ["malformed bytes", new Uint8Array([1, 1]), "malformed: truncated"],
+      ["no entries", encodeAwarenessUpdate([]), "expected 1 entry, got 0"],
+      [
+        "two entries",
+        encodeAwarenessUpdate([
+          { clientID: 1, clock: 1, state: "{}" },
+          { clientID: 2, clock: 1, state: "{}" },
+        ]),
+        "expected 1 entry, got 2",
+      ],
+      [
+        "a state that isn't JSON",
+        encodeAwarenessUpdate([{ clientID: 1, clock: 1, state: "{" }]),
+        "state is not JSON",
+      ],
+    ];
+    it.each(cases)("%s", (_, update, detail) => {
+      const a = opened();
+      const b = opened();
+      a.receive({ type: "awareness", update });
+      expect(a.peer.sent).toEqual([{ type: "error", code: ErrorCode.AwarenessRejected, detail }]);
+      expect(a.peer.closedWith).toBeUndefined();
+      expect(b.peer.sent).toEqual([]);
+    });
+
+    it("another connection's client ID (spoofing someone else's cursor)", () => {
+      const a = opened();
+      const b = opened();
+      a.receive({ type: "awareness", update: presence(11, 1) });
+      a.peer.sent.length = 0;
+      b.peer.sent.length = 0;
+      b.receive({ type: "awareness", update: presence(11, 2, { user: { name: "Mallory" } }) });
+      expect(errors(b.peer)).toEqual(["client ID belongs to another connection"]);
+      expect(a.peer.sent).toEqual([]);
+    });
+
+    it("a second client ID from the same connection", () => {
+      const a = opened();
+      const b = opened();
+      a.receive({ type: "awareness", update: presence(11, 1) });
+      b.peer.sent.length = 0;
+      a.receive({ type: "awareness", update: presence(99, 1) });
+      expect(errors(a.peer)).toEqual(["client ID differs from the one this connection bound"]);
+      expect(b.peer.sent).toEqual([]);
+    });
   });
 });

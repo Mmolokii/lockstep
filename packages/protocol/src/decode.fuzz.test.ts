@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vitest";
+import { encodeAwarenessUpdate, parseAwarenessUpdate } from "./awareness.ts";
 import { type DecodeError, type DecodeResult, decode } from "./decode.ts";
 import { encode } from "./encode.ts";
 import { MessageType } from "./messages.ts";
@@ -222,6 +223,24 @@ describe(`protocol fuzz (${NUM_RUNS} runs per property)`, () => {
           }
         },
       ),
+      { numRuns: NUM_RUNS },
+    );
+  });
+
+  it("awareness payloads: random and varUint-shaped bytes never throw; accepted means canonical", () => {
+    const payload = fc.oneof(
+      fc.uint8Array({ maxLength: 128 }),
+      fc.array(varUintPiece, { maxLength: 10 }).map((ps) => new Uint8Array(ps.flat())),
+    );
+    fc.assert(
+      fc.property(payload, (bytes) => {
+        let result: ReturnType<typeof parseAwarenessUpdate> | undefined;
+        expect(() => {
+          result = parseAwarenessUpdate(bytes);
+        }).not.toThrow();
+        if (result?.ok)
+          expect(encodeAwarenessUpdate(result.entries)).toEqual(new Uint8Array(bytes));
+      }),
       { numRuns: NUM_RUNS },
     );
   });
