@@ -366,6 +366,10 @@ importers:
         version: 13.6.33
 
   packages/protocol:
+    dependencies:
+      lib0:
+        specifier: 0.2.120
+        version: 0.2.120
     devDependencies:
       '@types/node':
         specifier: ^24.19.3
@@ -373,6 +377,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: 5.1.2
         version: 5.1.2(vitest@5.1.2)
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       typescript:
         specifier: 7.0.2
         version: 7.0.2

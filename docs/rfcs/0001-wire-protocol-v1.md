@@ -68,7 +68,7 @@ message := varUint(type) payload
 
 | Notation | Meaning | Decoder rule |
 |---|---|---|
-| `varUint` | Unsigned LEB128 integer | At most 2^53 − 1. Each field below has a tighter range. |
+| `varUint` | Unsigned LEB128 integer | At most 2^53 − 1, in its shortest form. Each field below has a tighter range. |
 | `varUint8Array` | `varUint(length)`, then that many bytes | The length must fit in the rest of the frame. |
 | `varString` | UTF-8 bytes encoded as a `varUint8Array` | Must be valid UTF-8, with a per-field byte limit. |
 
@@ -83,8 +83,9 @@ The decoder in `@lockstep/protocol` returns `{ ok: true, message }` or `{ ok: fa
 | `too-long` | A string or byte field exceeds its limit |
 | `invalid-utf8` | A string field isn't valid UTF-8 |
 | `trailing-bytes` | Bytes remain after a complete message |
+| `unsupported-version` | An `auth` with a `protocolVersion` this decoder doesn't speak; the rest of the frame isn't read |
 
-The server answers any of these with close 4400.
+The server answers `unsupported-version` with close 4426 and every other kind with close 4400. (`unsupported-version` and the shortest-form rule were added while implementing #31.)
 
 ### Message types
 
