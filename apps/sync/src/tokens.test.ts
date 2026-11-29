@@ -102,8 +102,9 @@ describe("room tokens", () => {
   });
 
   it("refuses to start with a key that isn't an Ed25519 public key", () => {
-    const rsa = generateKeyPairSync("rsa", { modulusLength: 1024 });
-    expect(() => createTokenVerifier(new Map([["r", rsa.publicKey]]))).toThrow(/not an Ed25519/);
+    // Any non-Ed25519 public key will do; P-256 is quick to generate.
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    expect(() => createTokenVerifier(new Map([["e", ec.publicKey]]))).toThrow(/not an Ed25519/);
     expect(() => createTokenVerifier(new Map([["p", keys.privateKey]]))).toThrow(/not an Ed25519/);
   });
 
