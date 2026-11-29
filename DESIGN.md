@@ -49,7 +49,7 @@
 
 ## Wire protocol (_planned_, M3)
 
-`y-protocols` sync (step 1, step 2, update) and awareness messages, plus our own control messages: `auth`, `auth-ok`, `ack`, `error`, `ping`/`pong`, `doc-meta`. Stable close codes are listed in [docs/protocol.md](docs/protocol.md) _(M3)_ and in `packages/protocol/src/close-codes.ts`.
+`y-protocols` sync (step 1, step 2, update) and awareness messages, plus our own control messages: `auth`, `auth-ok`, `ack`, `error`, `ping`/`pong`, `doc-meta`. Specified in [RFC 0001](docs/rfcs/0001-wire-protocol-v1.md); the reference is [docs/protocol.md](docs/protocol.md). One WebSocket per room ([ADR 0013](docs/adr/0013-one-websocket-per-room.md)), and an `ack` means the acknowledged state is durable ([ADR 0014](docs/adr/0014-ack-covers-durable-state.md)).
 
 ## Persistence (_planned_, M4)
 

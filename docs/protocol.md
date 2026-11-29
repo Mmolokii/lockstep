@@ -1,117 +1,200 @@
 # Lockstep wire protocol (v1)
 
-> **Status: draft.** This is the starting design for [RFC 0001](https://github.com/Mmolokii/lockstep/issues/30), which finalises it before the sync server is implemented. Close codes are already stable: they're defined in `packages/protocol/src/close-codes.ts` and covered by tests. Any change to this document needs the `protocol-change` label.
+> **Status:** specified by [RFC 0001](rfcs/0001-wire-protocol-v1.md). The encoder and decoder are #31, the fuzz suite is #32. The RFC explains each choice and the alternatives; this page is the reference to implement against.
+>
+> Any change to this document needs the `protocol-change` label, and must follow the compatibility policy at the end of this page.
 
 ## Transport
 
-- One WebSocket per room (document). Multiplexing several rooms over one socket is an open question for RFC 0001 (see [ADR 0005](adr/0005-one-ydoc-per-file-plus-tree-doc.md)).
-- Binary frames only. A text frame closes the connection with **4400**.
-- The URL identifies the room and nothing else: `wss://<sync-host>/rooms/<docId>`. **Tokens never appear in the URL** ([ADR 0006](adr/0006-room-token-auth-for-sockets.md)).
+- **One WebSocket per room**, where a room is one Y.Doc: a file or a project's tree ([ADR 0013](adr/0013-one-websocket-per-room.md)).
+- **URL:** `wss://<sync-host>/rooms/<docId>`, where `docId` is a lowercase UUID.
+  - The URL carries nothing else. **Tokens never appear in it** ([ADR 0006](adr/0006-room-token-auth-for-sockets.md)).
+  - A malformed `docId` is closed with 4404 after the upgrade.
+  - Whether a room exists is checked only after `auth`.
+- **Binary frames only.** A text frame closes with 4400.
+- **One frame holds exactly one message.** Trailing bytes close with 4400.
 
 ## Encoding
 
-Every message is one binary frame, encoded with [`lib0`](https://github.com/dmonad/lib0) (the encoding Yjs uses):
-
-```
-message  := varUint(type) payload
-```
+All messages use [`lib0`](https://github.com/dmonad/lib0) encoding (as Yjs does): `message := varUint(type) payload`.
 
 | Notation | Meaning |
 |---|---|
-| `varUint` | Unsigned LEB128 integer (`encoding.writeVarUint`) |
+| `varUint` | Unsigned LEB128 integer, at most 2^53 − 1 |
 | `varUint8Array` | `varUint(length)` followed by that many bytes |
-| `varString` | UTF-8 bytes as a `varUint8Array` |
+| `varString` | UTF-8 bytes encoded as a `varUint8Array` |
 
-Types 0 and 1 match `y-protocols`, so standard Yjs encoders and decoders handle them. Types 2 and up are Lockstep's own control messages.
+The decoder never throws. It returns `{ ok: true, message }` or `{ ok: false, error }`, where `error.kind` is one of:
+
+- `truncated`
+- `unknown-type`
+- `unknown-subtype`
+- `out-of-range`
+- `too-long`
+- `invalid-utf8`
+- `trailing-bytes`
 
 ## Message types
 
 | Type | Name | Direction | Payload |
 |---:|---|---|---|
-| 0 | **sync** | both | `varUint(subtype)` then a subtype payload (below) |
-| 1 | **awareness** | both | `varUint8Array(awarenessUpdate)`: `y-protocols/awareness` encoding |
-| 2 | **auth** | client → server | `varString(roomToken)` `varString(traceId)` (traceId may be empty) |
-| 3 | **auth-ok** | server → client | `varUint(protocolVersion)` `varString(role)` (`editor` or `viewer`) |
-| 4 | **ack** | server → client | `varUint8Array(stateVector)`: the room's state vector after applying this client's updates |
-| 5 | **error** | server → client | `varUint(code)` `varString(message)`: a non-fatal error; fatal errors close the socket instead |
-| 6 | **ping** | both | `varUint(nonce)` |
-| 7 | **pong** | both | `varUint(nonce)`, echoing the ping |
-| 8 | **doc-meta** | server → client | `varUint(docBytes)` `varUint(version)` |
+| 0 | `sync` | both | `varUint(subtype)` followed by the subtype's payload |
+| 1 | `awareness` | both | `varUint8Array(update)`: `y-protocols/awareness` encoding |
+| 2 | `auth` | client → server | `varUint(protocolVersion)` `varString(token)` `varString(traceId)` |
+| 3 | `auth-ok` | server → client | `varUint(protocolVersion)` `varUint(role)` (0 = viewer, 1 = editor) |
+| 4 | `ack` | server → client | `varUint8Array(stateVector)` |
+| 5 | `error` | server → client | `varUint(code)` `varString(detail)`: non-fatal only |
+| 6 | `ping` | client → server | `varUint(nonce)` |
+| 7 | `pong` | server → client | `varUint(nonce)`, echoing the `ping` |
+| 8 | `doc-meta` | server → client | `varUint(docBytes)` `varUint(maxDocBytes)` |
 
-### Sync subtypes (type 0)
+Types 0 and 1 match `y-protocols`. The server closes with 4400 if it receives a message type meant only for clients (3, 4, 5, 7 or 8).
 
-| Subtype | Name | Payload | Meaning |
-|---:|---|---|---|
-| 0 | step 1 | `varUint8Array(stateVector)` | "Here's what I have; send me what I'm missing" |
-| 1 | step 2 | `varUint8Array(update)` | The updates the other side was missing |
-| 2 | update | `varUint8Array(update)` | A new incremental update |
+### `sync` subtypes (type 0)
+
+| Subtype | Name | Payload |
+|---:|---|---|
+| 0 | step 1 | `varUint8Array(stateVector)` |
+| 1 | step 2 | `varUint8Array(update)` |
+| 2 | update | `varUint8Array(update)` |
+
+The server fully decodes every update (`Y.decodeUpdate`) before applying it. A failure closes with 4400, and the room is left untouched.
+
+### Field rules
+
+| Field | Rule |
+|---|---|
+| `protocolVersion` | 1. Anything the server doesn't support → 4426 |
+| `token` | 1 to 4,096 bytes. Opaque to the protocol; the format is set by RFC 0003. |
+| `traceId` | 0 to 64 bytes from `[A-Za-z0-9-]`. Empty means none. |
+| `nonce` | 0 to 2^32 − 1 |
+| `detail` | 0 to 256 bytes. Never includes document contents. |
+
+### `error` codes (type 5)
+
+| Code | Name | Sent when |
+|---:|---|---|
+| 1 | `awareness-rejected` | An awareness update was dropped: malformed, more than one entry, or not the connection's bound client ID |
+
+Clients ignore codes they don't recognise. New codes are the only addition v1 allows without a version bump.
+
+### `doc-meta` (type 8)
+
+The server sends `doc-meta`:
+
+- once after the handshake
+- after that, whenever `docBytes` has moved by at least 5% of `maxDocBytes`
+
+The UI uses it to warn before the document size limit.
 
 ## Connection lifecycle
 
 ```
-client                                   server
-  │── WebSocket upgrade (no token) ────────▶│  socket accepted, unauthenticated
-  │── auth(token, traceId) ────────────────▶│  must arrive within 5 s, else close 4401
-  │                                          │  verify signature, expiry, room, role
-  │◀──────────────────────── auth-ok(v, role)│
-  │◀──────────────── sync step1(server SV) ──│  server asks what the client has
-  │── sync step1(client SV) ───────────────▶│
-  │◀────────────── sync step2(missing) ──────│  client catches up
-  │── sync step2(missing) ─────────────────▶│  editors only (see authorisation)
-  │◀──────────────────────────── ack(SV) ────│  client may now show "synced"
-  │◀═══════ update / awareness / ping ══════▶│  steady state; every update is acked
+client                                         server
+  │── upgrade /rooms/<docId> (no credentials) ──▶│
+  │── auth(v, token, traceId) ──────────────────▶│  within 5 s, else 4401
+  │◀───────────────────────── auth-ok(v, role) ───│
+  │◀──────────────── sync step 1 (server SV) ─────│
+  │── sync step 1 (client SV) ──────────────────▶│
+  │◀──────────────── sync step 2 (client lacks) ──│
+  │◀──────────────── doc-meta ────────────────────│
+  │── sync step 2 (server lacks, may be empty) ─▶│
+  │◀──────────────────────────────── ack(SV) ─────│  handshake complete
+  │◀══ update / awareness / ping·pong / ack ═════▶│
 ```
 
-- The client shows **synced** only once the latest `ack` state vector covers every local update it has sent.
-- Either side sends `ping` every ~20 s. Missing a `pong` within the timeout means the connection is dead.
+- **Before `auth-ok`:** anything other than a single `auth` → 4401. A second `auth` at any point → 4400.
+- **The client always answers the server's step 1 with a step 2,** even an empty one (2 bytes). The `ack` for that step 2 ends the handshake.
+- **Updates are broadcast** to the room's other connections, never echoed back to the sender.
+
+## `ack`
+
+An `ack` with state vector *S* means two things:
+
+- The room's durable state covers *S*. In M3, durable means applied in memory; from M4 it means written to Postgres ([ADR 0014](adr/0014-ack-covers-durable-state.md)).
+- *S* covers everything this connection sent before the `ack`.
+
+**Client rule:** the client is **synced** when, for every client ID *c* in its local state vector, *S*[*c*] ≥ local[*c*]. The comparison covers the whole vector, not just the current client ID, so edits loaded from IndexedDB under earlier sessions' IDs count too.
+
+**Server rules:**
+- One `ack` may cover several updates.
+- Duplicates are acknowledged too.
+- A connection that has sent nothing new gets no `ack`.
+- A viewer's empty step 2 is acknowledged.
+
+## Awareness
+
+- The first valid awareness update binds the connection's awareness client ID.
+- Every awareness update must contain exactly one entry, for that client ID. Anything else is dropped and answered with `error(awareness-rejected)`; the socket stays open.
+- When the connection closes, the server broadcasts the removal of that client ID.
+
+## Heartbeats
+
+- **Client:** sends `ping` every 20 s. No matching `pong` within 10 s → the client closes and reconnects.
+- **Server:** reaps dead connections with WebSocket protocol pings every 30 s.
 
 ## Authorisation (checked on every message)
 
 | Message | Editor | Viewer |
 |---|---|---|
 | sync step 1 | allowed | allowed |
-| sync step 2 with an **empty** update | allowed | allowed |
+| sync step 2, empty update | allowed | allowed |
 | sync step 2 with content | allowed | **close 4403**, not applied |
 | sync update | allowed | **close 4403**, not applied |
-| awareness | allowed (own client ID only) | allowed (own client ID only) |
-| auth after auth-ok | close 4400 | close 4400 |
-| anything before auth-ok, other than auth | close 4401 | close 4401 |
+| awareness | bound client ID only | bound client ID only |
+| ping | allowed | allowed |
+| `auth` after `auth-ok` | close 4400 | close 4400 |
+| anything except `auth` before `auth-ok` | close 4401 | close 4401 |
+| a server-only type | close 4400 | close 4400 |
 
-Revoking access pushes an event to every sync server, which closes the affected sockets with **4403** immediately.
+"Empty" means the update decodes to zero structs and an empty delete set. When access is revoked, the affected sockets close with 4403 immediately.
 
 ## Close codes
 
-Stable. Defined in `packages/protocol/src/close-codes.ts`.
+Stable, and never renumbered. Defined in `packages/protocol/src/close-codes.ts`.
 
 | Code | Name | Meaning | Client behaviour |
 |---:|---|---|---|
 | 1000 | Normal | Normal close | Don't reconnect |
-| **1012** | ServiceRestart | Server is restarting (deploy or drain) | **Reconnect immediately, with jitter** |
-| **4400** | MalformedMessage | Malformed, truncated or unknown message, or a text frame | **Don't reconnect; report a bug** |
-| 4401 | InvalidToken | Missing, expired or invalid token, or auth timeout | Refresh the token, then reconnect |
-| **4403** | Forbidden | Not allowed in this room, a viewer sent an edit, or access was revoked | **Don't reconnect; show "access removed"** |
-| 4404 | RoomNotFound | Room doesn't exist | Don't reconnect |
-| 4413 | TooLarge | Message or document exceeds its limit | Don't reconnect; show an error |
+| 1009 | (from `ws`) | A frame beyond the transport's hard cap | Treat as 4413 |
+| **1012** | ServiceRestart | Server draining (deploy or shutdown) | **Reconnect at once, with jitter** |
+| 1013 | TryAgainLater | Slow consumer: send buffer over its limit | Reconnect with backoff |
+| **4400** | MalformedMessage | Decode error, text frame, server-only type, second `auth`, or bad update | **Don't reconnect; report a bug** |
+| 4401 | InvalidToken | Missing, expired or invalid token, auth timeout, or a message before `auth-ok` | Refresh the token, then reconnect |
+| **4403** | Forbidden | Wrong room for the token, a viewer edit, or revoked access | **Don't reconnect; show "access removed"** |
+| 4404 | RoomNotFound | Malformed `docId`, or no such room | Don't reconnect |
+| 4413 | TooLarge | Message or document over its limit | Don't reconnect; show an error |
+| **4426** | UnsupportedVersion | The server doesn't support the client's `protocolVersion` | **Don't reconnect; show "a new version is available, reload"** |
 | 4429 | RateLimited | Rate limit exceeded | Reconnect with longer backoff |
 
 ## Limits
 
-Configurable, and enforced with tests in M3 (#35). Defaults are set in RFC 0001.
+The defaults are design choices, to be checked by the M7 load test. Enforcement is #35 and #36.
 
-| Limit | Variable | Exceeded → |
-|---|---|---|
-| Maximum message size | `SYNC_MAX_MESSAGE_BYTES` | 4413 |
-| Maximum document size | `SYNC_MAX_DOC_BYTES` | 4413 |
-| Update rate (token bucket) | `SYNC_RATE_PER_SEC`, `SYNC_RATE_BURST` | 4429 |
-| Auth deadline | 5 s | 4401 |
-| Slow consumer (`bufferedAmount`) | `SYNC_MAX_BUFFERED_BYTES` | disconnected; resyncs on reconnect |
+| Limit | Variable | Default | Exceeded → |
+|---|---|---|---|
+| Maximum message size | `SYNC_MAX_MESSAGE_BYTES` | 4 MiB | 4413 |
+| Maximum document size | `SYNC_MAX_DOC_BYTES` | 4 MiB | 4413, not applied |
+| Inbound rate (token bucket) | `SYNC_RATE_PER_SEC`, `SYNC_RATE_BURST` | 60/s, burst 300 | 4429 |
+| Auth deadline | `SYNC_AUTH_TIMEOUT_MS` | 5,000 ms | 4401 |
+| Slow consumer | `SYNC_MAX_BUFFERED_BYTES` | 8 MiB | 1013 |
 
-## Versioning
+**Constraints between the limits:**
+- The message limit must be at least the document limit, so any legal document fits in one step 2.
+- The buffer limit must be larger than the message limit.
+- The `ws` `maxPayload` is set to twice the message limit, so oversized frames within that cap get 4413 rather than 1009.
 
-`auth-ok` carries `protocolVersion` (1 for this draft). Compatibility rules (additive changes, unknown-type handling, deprecation) are an open question for RFC 0001.
+## Compatibility policy
+
+1. **Never renumbered or reused:** type numbers, subtypes, close codes and `error` codes. A removed type becomes reserved.
+2. **Layouts are frozen within a version.** Any field change or new message type bumps `protocolVersion`. A new `error` code is the only exception.
+3. **The server supports versions N and N − 1.** It speaks to each connection in that connection's version, and never sends a type that version doesn't define.
+4. **Deploy order for a version bump:** `sync` (supporting N and N − 1) first, then `web` (sending N). Dropping N − 2 waits at least one release cycle.
+5. **Every wire change** gets the `protocol-change` label, an update to this page, and fuzz coverage (AGENTS.md #6).
 
 ## Verification
 
-- `pnpm verify malformed-message`: fuzzed frames → 4400, and the server survives (#102)
-- `pnpm verify viewer-rejected`: viewer update and step 2 → 4403, state unchanged (#103)
-- Protocol fuzz suite: `pnpm test:fuzz` (#32)
+- **#31:** a round-trip test for every message, and one for each decoder error kind.
+- **#32:** the fuzz suite, `pnpm test:fuzz`. Random, truncated and mutated frames never throw.
+- **`pnpm verify malformed-message`:** fuzzed frames get 4400, and the server survives (#102).
+- **`pnpm verify viewer-rejected`:** a viewer's update or non-empty step 2 gets 4403, and the room is unchanged (#103).
