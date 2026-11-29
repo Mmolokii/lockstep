@@ -30,7 +30,7 @@ export function rgaReplica(index: number): Replica<Op> & { readonly doc: Rga } {
 const REMOTE = Symbol("remote");
 
 /** Yjs behind the same interface. Messages are binary Yjs updates. */
-export function yjsReplica(index: number): Replica<Uint8Array> {
+export function yjsReplica(index: number): Replica<Uint8Array> & { readonly doc: Y.Doc } {
   const doc = new Y.Doc();
   doc.clientID = index + 1; // deterministic ids so failing runs reproduce
   const text = doc.getText("t");
@@ -39,10 +39,13 @@ export function yjsReplica(index: number): Replica<Uint8Array> {
     if (origin !== REMOTE) outgoing.push(update);
   });
   return {
+    doc,
     get length() {
       return text.length;
     },
     text: () => text.toString(),
+    stateVector: () => Y.encodeStateVector(doc),
+    missing: (stateVector) => [Y.encodeStateAsUpdate(doc, stateVector)],
     insert: (position, char) => text.insert(position, char),
     delete: (position) => text.delete(position, 1),
     takeOutgoing: () => {
