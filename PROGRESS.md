@@ -73,10 +73,12 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#34**: awareness relay. One client ID per connection, so a cursor can't be spoofed. Newcomers get current presence, and a closed socket's presence is removed. Bad updates get `error(awareness-rejected)` and the socket stays open
 - **#35**: limits on message size (4413), document size (4413, the edit isn't applied) and rate (token bucket, 4429), each configurable. Document size is measured on the encoded state; a delete that shrinks the document is accepted even at the limit
 - **#36**: backpressure. A client that stops reading is closed with 1013 once its queue passes `SYNC_MAX_BUFFERED_BYTES`, and its socket is destroyed one second later. In the test it was cut off at 262,296 bytes queued against a 262,144-byte limit
+- **#133** (closes #131): CI's deep run found that Yjs 13.6.33 can leave out-of-order updates pending forever. A test pins the counterexample, the Yjs convergence property now checks delivery followed by a state-vector exchange, and [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md) records the rule
+- **#132**: cross-tab repair. A tab whose updates are still pending 500 ms after applying one asks for a repair with `hello`, retrying with a doubling delay up to 30 s. Tabs in sync send nothing extra
 
 ## Known issues
 
-- **Yjs can leave out-of-order updates pending** (#131, [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md)). It's repaired by the state-vector exchange every client does on connect. Cross-tab sync only exchanges state vectors when a tab opens, so it stays exposed until #132
+- **Yjs can leave out-of-order updates pending** (#131, [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md)). It's repaired by the state-vector exchange every client does on connect. Cross-tab sync repairs itself too (#132): a tab whose updates stay pending asks the other tabs for what it's missing
 
 ## Delivery pipeline (Cycle 1): merged
 
