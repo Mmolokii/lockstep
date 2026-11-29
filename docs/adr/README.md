@@ -29,3 +29,5 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0008](0008-update-log-persistence-with-snapshots.md) | Update-log persistence with snapshots | Proposed |
 | [0009](0009-route-bundle-budgets.md) | Budget what each route downloads | Accepted |
 | [0010](0010-hosting-fly-johannesburg.md) | Fly.io in Johannesburg; Vercel; Neon in Frankfurt | Accepted |
+| [0013](0013-one-websocket-per-room.md) | One WebSocket per room (protocol v1) | Accepted |
+| [0014](0014-ack-covers-durable-state.md) | `ack` only once the acknowledged state is durable | Accepted |
