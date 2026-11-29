@@ -15,10 +15,12 @@ import { TokenBucket } from "./rate-limit.ts";
 import type { Room, RoomRegistry } from "./room.ts";
 import type { TokenRole, TokenVerifier } from "./tokens.ts";
 
-/** The two things a connection needs from its socket. */
+/** What a connection needs from its socket. */
 export interface Peer {
   send(frame: Uint8Array): void;
   close(code: number, reason: string): void;
+  /** Bytes queued for this client and not yet handed to the network. */
+  bufferedAmount(): number;
 }
 
 export interface ConnectionOptions {
@@ -28,10 +30,14 @@ export interface ConnectionOptions {
   verifier: TokenVerifier;
   authTimeoutMs: number;
   maxMessageBytes: number;
+  /** Slow-consumer threshold: past this many queued bytes, close with 1013 (#36). */
+  maxBufferedBytes: number;
   ratePerSecond: number;
   rateBurst: number;
   /** Milliseconds, for the rate limiter; injectable for tests. */
   now?: () => number;
+  /** Called once when the server closes this connection (logging, #40; tests). */
+  onClose?: (code: number, reason: string) => void;
 }
 
 type State =
@@ -274,12 +280,28 @@ export class Connection {
   }
 
   private send(message: Message): void {
-    if (this.state.kind !== "closed") this.options.peer.send(encode(message));
+    if (this.state.kind !== "closed") this.transmit(encode(message));
   }
 
   /** Called by the room with another member's update, already encoded. */
   deliver(frame: Uint8Array): void {
-    if (this.state.kind === "open") this.options.peer.send(frame);
+    if (this.state.kind === "open") this.transmit(frame);
+  }
+
+  /**
+   * Sends a frame, then checks the client is keeping up. A client that stops
+   * reading would otherwise make the server queue every update for it forever;
+   * past the threshold it's closed with 1013 and resyncs when it reconnects.
+   */
+  private transmit(frame: Uint8Array): void {
+    this.options.peer.send(frame);
+    const buffered = this.options.peer.bufferedAmount();
+    if (buffered > this.options.maxBufferedBytes) {
+      this.close(
+        CloseCode.TryAgainLater,
+        `slow consumer: ${buffered} bytes buffered, limit ${this.options.maxBufferedBytes}`,
+      );
+    }
   }
 
   private leave(): void {
@@ -292,5 +314,6 @@ export class Connection {
     this.leave();
     this.state = { kind: "closed" };
     this.options.peer.close(code, reason);
+    this.options.onClose?.(code, reason);
   }
 }

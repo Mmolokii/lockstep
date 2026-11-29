@@ -16,6 +16,7 @@ describe("loadConfig", () => {
       maxDocBytes: 4 * 1024 * 1024,
       ratePerSecond: 60,
       rateBurst: 300,
+      maxBufferedBytes: 8 * 1024 * 1024,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
   });
@@ -30,6 +31,7 @@ describe("loadConfig", () => {
       SYNC_MAX_DOC_BYTES: "1024",
       SYNC_RATE_PER_SEC: "5",
       SYNC_RATE_BURST: "20",
+      SYNC_MAX_BUFFERED_BYTES: "4096",
     });
     expect(config).toMatchObject({
       port: 0,
@@ -39,6 +41,7 @@ describe("loadConfig", () => {
       maxDocBytes: 1024,
       ratePerSecond: 5,
       rateBurst: 20,
+      maxBufferedBytes: 4096,
     });
   });
 
@@ -61,5 +64,16 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ ...base, SYNC_MAX_MESSAGE_BYTES: "100", SYNC_MAX_DOC_BYTES: "101" }),
     ).toThrow(/at least SYNC_MAX_DOC_BYTES/);
+  });
+
+  it("requires the buffer limit to be greater than the message limit", () => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        SYNC_MAX_MESSAGE_BYTES: "1000",
+        SYNC_MAX_DOC_BYTES: "1000",
+        SYNC_MAX_BUFFERED_BYTES: "1000",
+      }),
+    ).toThrow(/SYNC_MAX_BUFFERED_BYTES must be greater/);
   });
 });

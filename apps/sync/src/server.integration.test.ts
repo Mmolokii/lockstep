@@ -1,10 +1,18 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { type Socket, connect as tcpConnect } from "node:net";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createInterface } from "node:readline";
-import { encodeAwarenessUpdate, type Message, parseAwarenessUpdate } from "@lockstep/protocol";
+import {
+  encode,
+  encodeAwarenessUpdate,
+  type Message,
+  PROTOCOL_VERSION,
+  parseAwarenessUpdate,
+} from "@lockstep/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { bundle } from "../build.ts";
@@ -50,6 +58,16 @@ function join(port: number, role: "editor" | "viewer" = "editor"): TestClient {
   const client = connectClient({ port, docId: DOC, token: tokenFor(keys, DOC, role) });
   clients.push(client);
   return client;
+}
+
+/** Resolves once `condition` holds, checking every 10 ms; rejects after `timeoutMs`. */
+async function eventually(condition: () => boolean, what: string, timeoutMs = 2000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline)
+      throw new Error(`timed out after ${timeoutMs} ms waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /** mulberry32: a small seeded PRNG. */
@@ -260,6 +278,91 @@ describe("sync server walking skeleton", () => {
         false,
       );
     });
+  });
+
+  /**
+   * A WebSocket client written on raw TCP, so the test controls reading: it
+   * upgrades, authenticates (a masked client frame, RFC 6455 §5.3), joins the
+   * room, and then never reads again.
+   */
+  async function stalledClient(port: number): Promise<Socket> {
+    const socket = tcpConnect(port, "127.0.0.1");
+    await once(socket, "connect");
+    socket.write(
+      [
+        `GET /rooms/${DOC} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`,
+        "Sec-WebSocket-Version: 13",
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    let head = "";
+    while (!head.includes("\r\n\r\n"))
+      head += ((await once(socket, "data")) as [Buffer])[0].toString("latin1");
+    expect(head.startsWith("HTTP/1.1 101")).toBe(true);
+
+    const payload = encode({
+      type: "auth",
+      protocolVersion: PROTOCOL_VERSION,
+      token: tokenFor(keys, DOC),
+      traceId: "",
+    });
+    const mask = randomBytes(4);
+    const length =
+      payload.length < 126
+        ? [payload.length | 0x80]
+        : [126 | 0x80, payload.length >> 8, payload.length & 0xff];
+    const masked = payload.map((b, i) => b ^ (mask[i % 4] as number));
+    socket.write(Buffer.concat([Buffer.from([0x82, ...length]), mask, Buffer.from(masked)]));
+    socket.pause(); // from here on, nothing is read: the kernel buffers fill, then the server's
+    return socket;
+  }
+
+  it("a client that stops reading is closed with 1013 at the threshold, and its queue stays bounded (#36)", async () => {
+    const LIMIT = 256 * 1024;
+    const CHUNK = 64 * 1024;
+    const closes: { code: number; reason: string }[] = [];
+    const { port } = await start({
+      maxBufferedBytes: LIMIT,
+      maxMessageBytes: 1024 * 1024,
+      maxDocBytes: 64 * 1024 * 1024,
+      slowConsumerGraceMs: 100,
+      onConnectionClosed: (info) => closes.push(info),
+    });
+    const slow = await stalledClient(port);
+    const fast = join(port);
+    await fast.handshake;
+    await eventually(() => server?.rooms.get(DOC).size === 2, "the stalled client to join");
+
+    // Push edits at the stalled client until the server gives up on it. Kernel
+    // buffers absorb the first few hundred KB, so allow up to 64 MiB in total.
+    const text = fast.doc.getText("content");
+    for (let sent = 0; closes.length === 0 && sent < 1024; sent++) {
+      text.insert(text.length, "z".repeat(CHUNK));
+      await fast.waitUntilSynced();
+    }
+
+    expect(closes).toHaveLength(1);
+    const [close] = closes as [{ code: number; reason: string }];
+    expect(close.code).toBe(1013);
+    const buffered = Number(/slow consumer: (\d+) bytes buffered/.exec(close.reason)?.[1]);
+    // Bounded: at most the limit plus the one frame that crossed it.
+    expect(buffered).toBeGreaterThan(LIMIT);
+    expect(buffered).toBeLessThanOrEqual(LIMIT + CHUNK + 1024);
+    expect(server?.rooms.get(DOC).size).toBe(1);
+
+    // The socket is destroyed after the grace period, which frees its queue.
+    await eventually(() => server?.socketCount() === 1, "the slow socket to be destroyed");
+    slow.destroy();
+
+    // The fast client was never affected.
+    text.insert(0, "still here ");
+    await fast.waitUntilSynced();
+    expect(fast.isSynced()).toBe(true);
   });
 
   /** Starts `node <entry>` on port 0 and returns the port from its "listening" line. */
