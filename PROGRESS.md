@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-26_ · **Build mode** from M1 on: no learner tasks
+_Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 
 > Narrative status. The [Lockstep board](https://github.com/users/Mmolokii/projects/5) is the system of record for individual issues. How work is run: [docs/process/project-management.md](docs/process/project-management.md).
 
@@ -11,7 +11,7 @@ _Last updated: 2026-11-26_ · **Build mode** from M1 on: no learner tasks
 | M0 · Foundations | ✅ Done ([#1](https://github.com/Mmolokii/lockstep/pull/1)) |
 | M1 · CRDT lab | ✅ Done ([#2](https://github.com/Mmolokii/lockstep/pull/2)) |
 | M2 · Local-first editor | ✅ Done ([#29](https://github.com/Mmolokii/lockstep/issues/29): exit test) |
-| M3 · Sync server v1 | ⚪ Not started |
+| M3 · Sync server v1 | 🟡 In progress |
 | M3.5 · First deploy | ⚪ Not started |
 | M4 · Persistence | ⚪ Not started |
 | M5 · Access control | ⚪ Not started |
@@ -63,6 +63,14 @@ _Last updated: 2026-11-26_ · **Build mode** from M1 on: no learner tasks
 
 **Next:** M3, the sync server v1 (protocol, sync-client, in-memory rooms, reconnection, fuzz tests)
 
+## M3 status (in progress)
+
+**Done**
+- **#124** (closes #30): [RFC 0001](docs/rfcs/0001-wire-protocol-v1.md), wire protocol v1. One socket per room ([ADR 0013](docs/adr/0013-one-websocket-per-room.md)); `ack` covers durable state ([ADR 0014](docs/adr/0014-ack-covers-durable-state.md)); version in `auth`, close 4426
+- **#125** (closes #31): encode and decode every v1 message. The decoder never throws and returns typed errors with offsets
+- **#126** (closes #32): protocol fuzz suite, 2,000 runs per property in the fast step and 20,000 in CI's deep run
+- **#33**: sync server walking skeleton in `apps/sync`: real signed tokens ([ADR 0015](docs/adr/0015-room-tokens-jws-eddsa.md)), the two-step sync, broadcast and `ack`, plus the authorisation table, over real sockets
+
 ## Known issues
 
 _None._
@@ -87,7 +95,6 @@ _None yet._
 ## Decisions pending
 
 - Domain (M8). Candidates: `lockstepcode.dev`, `uselockstep.dev`
-- Bundling the sync server for production: esbuild (M3)
 
 ## User feedback
 

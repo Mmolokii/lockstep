@@ -1,0 +1,244 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as joinPath } from "node:path";
+import { createInterface } from "node:readline";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { bundle } from "../build.ts";
+import { type SyncServer, startSyncServer } from "./server.ts";
+import { connectClient, type TestClient } from "./testing/client.ts";
+import { generateKeyPair, tokenFor } from "./testing/keys.ts";
+import { createTokenVerifier } from "./tokens.ts";
+
+/**
+ * #33 acceptance: real sockets (Node's WebSocket), real signed tokens, a real
+ * server on port 0. Randomness is seeded and the seed is in the test name, so
+ * a failure replays exactly.
+ */
+const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
+const SEED = Number(process.env.SYNC_TEST_SEED ?? 20261129);
+const keys = generateKeyPair();
+
+let server: SyncServer | undefined;
+let child: ChildProcess | undefined;
+const clients: TestClient[] = [];
+
+afterEach(async () => {
+  for (const c of clients.splice(0)) c.close();
+  await server?.close();
+  server = undefined;
+  if (child && child.exitCode === null) {
+    child.kill("SIGKILL");
+    await once(child, "exit");
+  }
+  child = undefined;
+});
+
+async function start(): Promise<SyncServer> {
+  server = await startSyncServer({
+    port: 0,
+    verifier: createTokenVerifier(new Map([[keys.kid, keys.publicKey]])),
+  });
+  return server;
+}
+
+function join(port: number, role: "editor" | "viewer" = "editor"): TestClient {
+  const client = connectClient({ port, docId: DOC, token: tokenFor(keys, DOC, role) });
+  clients.push(client);
+  return client;
+}
+
+/** mulberry32: a small seeded PRNG. */
+function prng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const text = (c: TestClient) => c.doc.getText("content").toString();
+
+/** Resolves once every client's text is equal, re-checking on each document change. */
+function converged(all: TestClient[], timeoutMs = 5000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const check = () => {
+      const first = text(all[0] as TestClient);
+      if (all.every((c) => text(c) === first)) {
+        cleanup();
+        resolve(first);
+      }
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`no convergence after ${timeoutMs} ms: ${JSON.stringify(all.map(text))}`));
+    }, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      for (const c of all) c.doc.off("update", check);
+    };
+    for (const c of all) c.doc.on("update", check);
+    check();
+  });
+}
+
+describe("sync server walking skeleton", () => {
+  it(`two clients converge on concurrent same-line edits (seed ${SEED})`, async () => {
+    const { port } = await start();
+    const a = join(port);
+    const b = join(port);
+    await Promise.all([a.handshake, b.handshake]);
+
+    const random = prng(SEED);
+    // Both clients edit the same short line at the same time: neither waits for
+    // the other's updates between operations, so edits cross on the wire.
+    for (let round = 0; round < 200; round++) {
+      for (const c of [a, b]) {
+        const t = c.doc.getText("content");
+        if (t.length > 0 && random() < 0.3) {
+          const at = Math.floor(random() * t.length);
+          t.delete(at, Math.min(1 + Math.floor(random() * 3), t.length - at));
+        } else {
+          t.insert(
+            Math.floor(random() * (t.length + 1)),
+            String.fromCharCode(97 + Math.floor(random() * 26)),
+          );
+        }
+      }
+    }
+
+    await Promise.all([a.waitUntilSynced(), b.waitUntilSynced()]);
+    const final = await converged([a, b]);
+    expect(final.length).toBeGreaterThan(0);
+    expect(final).not.toContain("\n");
+    expect(server?.rooms.get(DOC).doc.getText("content").toString()).toBe(final);
+  });
+
+  it("a late joiner receives the full state", async () => {
+    const { port } = await start();
+    const a = join(port);
+    const b = join(port);
+    await Promise.all([a.handshake, b.handshake]);
+    a.doc.getText("content").insert(0, "const a = 1;\n");
+    b.doc.getText("content").insert(0, "// written by b\n");
+    await Promise.all([a.waitUntilSynced(), b.waitUntilSynced()]);
+    const expected = await converged([a, b]);
+
+    const late = join(port);
+    await late.handshake;
+    expect(text(late)).toBe(expected);
+    // The state arrived in the server's step 2, before the handshake's ack.
+    const types = late.received.map((m) => m.type);
+    expect(types.indexOf("sync-step2")).toBeLessThan(types.indexOf("ack"));
+    expect(late.isSynced()).toBe(true);
+  });
+
+  it("a late joiner that also holds offline edits merges both ways", async () => {
+    const { port } = await start();
+    const a = join(port);
+    await a.handshake;
+    a.doc.getText("content").insert(0, "server side");
+    await a.waitUntilSynced();
+
+    const offline = new Y.Doc();
+    offline.getText("content").insert(0, "offline side ");
+    const late = connectClient({ port, docId: DOC, token: tokenFor(keys, DOC), doc: offline });
+    clients.push(late);
+    await late.waitUntilSynced();
+    const merged = await converged([a, late]);
+    expect(merged).toContain("server side");
+    expect(merged).toContain("offline side");
+  });
+
+  it("each ack's state vector covers every update its client sent", async () => {
+    const { port } = await start();
+    const a = join(port);
+    const b = join(port);
+    await Promise.all([a.handshake, b.handshake]);
+
+    for (let i = 0; i < 20; i++) {
+      a.doc.getText("content").insert(0, `a${i}`);
+      b.doc.getText("content").insert(0, `b${i}`);
+    }
+    // Not yet acknowledged: synced must be false right after local edits.
+    expect(a.isSynced()).toBe(false);
+    expect(b.isSynced()).toBe(false);
+    await Promise.all([a.waitUntilSynced(), b.waitUntilSynced()]);
+
+    for (const c of [a, b]) {
+      const acked = c.lastAck() as Map<number, number>;
+      const own = c.doc.clientID;
+      const local = Y.decodeStateVector(Y.encodeStateVector(c.doc));
+      expect(acked.get(own)).toBeGreaterThanOrEqual(local.get(own) as number);
+      expect(local.get(own)).toBeGreaterThan(0);
+    }
+  });
+
+  it("a viewer receives edits but can't make them", async () => {
+    const { port } = await start();
+    const editor = join(port);
+    const viewer = join(port, "viewer");
+    await Promise.all([editor.handshake, viewer.handshake]);
+    editor.doc.getText("content").insert(0, "read me");
+    await converged([editor, viewer]);
+    viewer.doc.getText("content").insert(0, "nope ");
+    expect(await viewer.closed).toEqual({ code: 4403, reason: "viewer sent an update" });
+    expect(server?.rooms.get(DOC).doc.getText("content").toString()).toBe("read me");
+  });
+
+  /** Starts `node <entry>` on port 0 and returns the port from its "listening" line. */
+  async function spawnServer(entry: string): Promise<number> {
+    child = spawn(process.execPath, [entry], {
+      env: { PATH: process.env.PATH, SYNC_PORT: "0", ROOM_TOKEN_PUBLIC_KEYS: keys.env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
+    const [first] = (await once(lines, "line")) as [string];
+    const { msg, port } = JSON.parse(first) as { msg: string; port: number };
+    expect(msg).toBe("listening");
+    return port;
+  }
+
+  async function editTogether(port: number, content: string): Promise<void> {
+    const a = join(port);
+    const b = join(port);
+    await Promise.all([a.handshake, b.handshake]);
+    a.doc.getText("content").insert(0, content);
+    await a.waitUntilSynced();
+    expect(await converged([a, b])).toBe(content);
+  }
+
+  it("runs as a process straight from source (Node type stripping)", async () => {
+    await editTogether(await spawnServer("src/main.ts"), "from source");
+  });
+
+  it("runs as a process from the esbuild bundle", async () => {
+    const dir = await mkdtemp(joinPath(tmpdir(), "lockstep-sync-"));
+    try {
+      const outfile = joinPath(dir, "main.js");
+      await bundle(outfile);
+      await editTogether(await spawnServer(outfile), "from the bundle");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to start without ROOM_TOKEN_PUBLIC_KEYS, and says why", async () => {
+    child = spawn(process.execPath, ["src/main.ts"], {
+      env: { PATH: process.env.PATH, SYNC_PORT: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString();
+    });
+    const [code] = (await once(child, "exit")) as [number];
+    expect(code).not.toBe(0);
+    expect(stderr).toContain("ROOM_TOKEN_PUBLIC_KEYS is required");
+  });
+});

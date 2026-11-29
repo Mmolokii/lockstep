@@ -53,7 +53,7 @@ Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 |---|---|
 | `apps/web` | Next.js app |
 | `e2e/` | Playwright end-to-end suite |
-| `apps/sync` | WebSocket sync server _(M3)_ |
+| `apps/sync` | WebSocket sync server (M3, in progress) |
 | `packages/protocol` | Wire protocol and close codes |
 | `packages/editor` | CodeMirror 6 editor bound to Yjs |
 | `packages/crdt-lab` | A toy CRDT built from first principles, with convergence tests against it and Yjs |

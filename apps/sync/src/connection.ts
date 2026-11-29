@@ -1,0 +1,217 @@
+import {
+  CloseCode,
+  type DecodeError,
+  decode,
+  encode,
+  type Message,
+  PROTOCOL_VERSION,
+  Role,
+  sender,
+} from "@lockstep/protocol";
+import * as Y from "yjs";
+import type { Room, RoomRegistry } from "./room.ts";
+import type { TokenRole, TokenVerifier } from "./tokens.ts";
+
+/** The two things a connection needs from its socket. */
+export interface Peer {
+  send(frame: Uint8Array): void;
+  close(code: number, reason: string): void;
+}
+
+export interface ConnectionOptions {
+  docId: string;
+  peer: Peer;
+  rooms: RoomRegistry;
+  verifier: TokenVerifier;
+  maxDocBytes: number;
+  authTimeoutMs: number;
+}
+
+type State =
+  | { kind: "awaiting-auth"; timer: ReturnType<typeof setTimeout> }
+  | { kind: "open"; room: Room; role: TokenRole; sentDocMeta: boolean }
+  | { kind: "closed" };
+
+function decodeFailure(error: DecodeError): [number, string] {
+  if (error.kind === "unsupported-version") {
+    return [CloseCode.UnsupportedVersion, `unsupported protocol version ${error.version}`];
+  }
+  return [CloseCode.MalformedMessage, `malformed: ${error.kind} at ${error.offset}`];
+}
+
+/** An update is empty when it carries no structs and no deletions. */
+function isEmptyUpdate(update: Uint8Array): boolean | "invalid" {
+  try {
+    const { structs, ds } = Y.decodeUpdate(update);
+    return structs.length === 0 && ds.clients.size === 0;
+  } catch {
+    return "invalid";
+  }
+}
+
+/**
+ * One client socket in one room, following RFC 0001: authenticate first,
+ * then the two-step sync, then steady-state updates. Every message is
+ * authorised against the role from the verified token, never the client's
+ * own claim. Close reasons carry kinds and offsets, never contents.
+ */
+export class Connection {
+  private state: State;
+  private readonly options: ConnectionOptions;
+
+  constructor(options: ConnectionOptions) {
+    this.options = options;
+    const timer = setTimeout(
+      () => this.close(CloseCode.InvalidToken, "auth timeout"),
+      options.authTimeoutMs,
+    );
+    this.state = { kind: "awaiting-auth", timer };
+  }
+
+  get isOpen(): boolean {
+    return this.state.kind === "open";
+  }
+
+  /** Called for every frame. `binary` is false for a text frame. */
+  receive(data: Uint8Array, binary: boolean): void {
+    if (this.state.kind === "closed") return;
+    if (!binary) {
+      this.close(CloseCode.MalformedMessage, "text frame");
+      return;
+    }
+    const result = decode(data);
+    if (!result.ok) {
+      this.close(...decodeFailure(result.error));
+      return;
+    }
+    const message = result.message;
+    if (sender(message.type) === "server") {
+      this.close(CloseCode.MalformedMessage, `server-only message: ${message.type}`);
+      return;
+    }
+    if (this.state.kind === "awaiting-auth") {
+      if (message.type !== "auth") {
+        this.close(CloseCode.InvalidToken, "message before auth");
+        return;
+      }
+      this.authenticate(message.token);
+      return;
+    }
+    this.handle(message, this.state);
+  }
+
+  /** The socket closed, from either side. */
+  dispose(): void {
+    this.leave();
+    this.state = { kind: "closed" };
+  }
+
+  private authenticate(token: string): void {
+    const verified = this.options.verifier.verify(token);
+    if (!verified.ok) {
+      this.close(CloseCode.InvalidToken, `token ${verified.reason}`);
+      return;
+    }
+    if (verified.claims.doc !== this.options.docId) {
+      this.close(CloseCode.Forbidden, "token is for another room");
+      return;
+    }
+    const room = this.options.rooms.get(this.options.docId);
+    this.leave();
+    this.state = { kind: "open", room, role: verified.claims.role, sentDocMeta: false };
+    room.join(this);
+    const role = verified.claims.role === "editor" ? Role.Editor : Role.Viewer;
+    this.send({ type: "auth-ok", protocolVersion: PROTOCOL_VERSION, role });
+    this.send({ type: "sync-step1", stateVector: room.stateVector() });
+  }
+
+  private handle(message: Message, open: Extract<State, { kind: "open" }>): void {
+    switch (message.type) {
+      case "auth":
+        this.close(CloseCode.MalformedMessage, "second auth");
+        return;
+      case "ping":
+        this.send({ type: "pong", nonce: message.nonce });
+        return;
+      case "sync-step1":
+        this.answerStep1(message.stateVector, open);
+        return;
+      case "sync-step2":
+        this.applyFromClient(message.update, open, "step2");
+        return;
+      case "sync-update":
+        this.applyFromClient(message.update, open, "update");
+        return;
+      case "awareness":
+        // Relay and client-ID binding arrive with #34. Until then presence is dropped.
+        return;
+    }
+  }
+
+  private answerStep1(stateVector: Uint8Array, open: Extract<State, { kind: "open" }>): void {
+    let missing: Uint8Array;
+    try {
+      missing = Y.encodeStateAsUpdate(open.room.doc, stateVector);
+    } catch {
+      this.close(CloseCode.MalformedMessage, "malformed: state vector");
+      return;
+    }
+    this.send({ type: "sync-step2", update: missing });
+    if (!open.sentDocMeta) {
+      open.sentDocMeta = true;
+      const docBytes = Y.encodeStateAsUpdate(open.room.doc).length;
+      this.send({ type: "doc-meta", docBytes, maxDocBytes: this.options.maxDocBytes });
+    }
+  }
+
+  private applyFromClient(
+    update: Uint8Array,
+    open: Extract<State, { kind: "open" }>,
+    kind: "step2" | "update",
+  ): void {
+    const empty = isEmptyUpdate(update);
+    if (empty === "invalid") {
+      this.close(CloseCode.MalformedMessage, "malformed: update");
+      return;
+    }
+    // Viewers may send only an empty step 2: the reply to the server's step 1.
+    if (open.role === "viewer" && (kind === "update" || !empty)) {
+      this.close(
+        CloseCode.Forbidden,
+        `viewer sent ${kind === "update" ? "an update" : "a non-empty step 2"}`,
+      );
+      return;
+    }
+    if (!empty) {
+      try {
+        Y.applyUpdate(open.room.doc, update, this);
+      } catch {
+        this.close(CloseCode.MalformedMessage, "malformed: update");
+        return;
+      }
+    }
+    // M3: the in-memory doc is the durable state (ADR 0014), so the ack follows the apply.
+    this.send({ type: "ack", stateVector: open.room.stateVector() });
+  }
+
+  private send(message: Message): void {
+    if (this.state.kind !== "closed") this.options.peer.send(encode(message));
+  }
+
+  /** Called by the room with another member's update, already encoded. */
+  deliver(frame: Uint8Array): void {
+    if (this.state.kind === "open") this.options.peer.send(frame);
+  }
+
+  private leave(): void {
+    if (this.state.kind === "awaiting-auth") clearTimeout(this.state.timer);
+    if (this.state.kind === "open") this.state.room.leave(this);
+  }
+
+  private close(code: number, reason: string): void {
+    if (this.state.kind === "closed") return;
+    this.leave();
+    this.state = { kind: "closed" };
+    this.options.peer.close(code, reason);
+  }
+}

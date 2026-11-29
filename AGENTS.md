@@ -80,7 +80,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | Path | What |
 |---|---|
 | `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts` |
-| `apps/sync` | WebSocket sync server *(arriving in M3)* |
+| `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation. Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
 | `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |

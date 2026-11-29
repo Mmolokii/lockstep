@@ -11,8 +11,7 @@
       "name": "sync: server bundle",
       "glob": "apps/sync/dist/**/*.js",
       "maxKB": 400,
-      "pendingIssue": 47,
-      "basis": "esbuild bundle of the sync server (#47). Guards against accidentally bundling heavy dependencies."
+      "basis": "esbuild bundle of the sync server, every dependency included (ws, yjs, lib0). 68.6 KB gzip (verify check-budgets) measured at the walking skeleton (#33, Apple M4). Guards against accidentally bundling heavy dependencies."
     }
   ],
   "routes": [

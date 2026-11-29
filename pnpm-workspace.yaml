@@ -3,5 +3,7 @@ packages:
   - "packages/*"
   - "verify"
   - "e2e"
+allowBuilds:
+  esbuild: false
 minimumReleaseAgeExclude:
   - "@types/react@19.3.3"
