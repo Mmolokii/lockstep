@@ -8,7 +8,7 @@ import { encodeAwarenessUpdate, type Message, parseAwarenessUpdate } from "@lock
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { bundle } from "../build.ts";
-import { type SyncServer, startSyncServer } from "./server.ts";
+import { type SyncServer, type SyncServerOptions, startSyncServer } from "./server.ts";
 import { connectClient, type TestClient } from "./testing/client.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { createTokenVerifier } from "./tokens.ts";
@@ -37,10 +37,11 @@ afterEach(async () => {
   child = undefined;
 });
 
-async function start(): Promise<SyncServer> {
+async function start(limits: Partial<SyncServerOptions> = {}): Promise<SyncServer> {
   server = await startSyncServer({
     port: 0,
     verifier: createTokenVerifier(new Map([[keys.kid, keys.publicKey]])),
+    ...limits,
   });
   return server;
 }
@@ -222,6 +223,43 @@ describe("sync server walking skeleton", () => {
     const later = join(port);
     await later.handshake;
     expect(later.received.some((m) => m.type === "awareness")).toBe(false);
+  });
+
+  describe("limits over real sockets (#35)", () => {
+    it("a frame over SYNC_MAX_MESSAGE_BYTES closes with 4413", async () => {
+      const { port } = await start({ maxMessageBytes: 1024 });
+      const a = join(port);
+      await a.handshake;
+      // Over the limit but under the transport cap (2×), so the server's own check answers.
+      a.sendRaw(new Uint8Array(1500));
+      expect(await a.closed).toEqual({ code: 4413, reason: "message of 1500 bytes exceeds 1024" });
+    });
+
+    it("a flood beyond the token bucket closes with 4429", async () => {
+      const { port } = await start({ ratePerSecond: 1, rateBurst: 10 });
+      const a = join(port);
+      await a.handshake;
+      for (let i = 0; i < 20; i++) a.send({ type: "ping", nonce: i });
+      expect(await a.closed).toEqual({ code: 4429, reason: "rate limit exceeded" });
+    });
+
+    it("an edit that would take the document past SYNC_MAX_DOC_BYTES closes with 4413, unapplied", async () => {
+      const { port } = await start({ maxDocBytes: 2000, maxMessageBytes: 4096 });
+      const a = join(port);
+      const b = join(port);
+      await Promise.all([a.handshake, b.handshake]);
+      a.doc.getText("content").insert(0, "x".repeat(500));
+      await a.waitUntilSynced();
+      b.doc.getText("content").insert(0, "y".repeat(3000));
+      expect(await b.closed).toEqual({
+        code: 4413,
+        reason: "document would exceed 2000 bytes; update not applied",
+      });
+      expect(server?.rooms.get(DOC).doc.getText("content").toString()).toBe("x".repeat(500));
+      expect(a.received.some((m) => m.type === "sync-update" && m.update.length > 3000)).toBe(
+        false,
+      );
+    });
   });
 
   /** Starts `node <entry>` on port 0 and returns the port from its "listening" line. */

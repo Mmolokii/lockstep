@@ -14,6 +14,8 @@ describe("loadConfig", () => {
       authTimeoutMs: 5000,
       maxMessageBytes: 4 * 1024 * 1024,
       maxDocBytes: 4 * 1024 * 1024,
+      ratePerSecond: 60,
+      rateBurst: 300,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
   });
@@ -26,6 +28,8 @@ describe("loadConfig", () => {
       SYNC_AUTH_TIMEOUT_MS: "250",
       SYNC_MAX_MESSAGE_BYTES: "2048",
       SYNC_MAX_DOC_BYTES: "1024",
+      SYNC_RATE_PER_SEC: "5",
+      SYNC_RATE_BURST: "20",
     });
     expect(config).toMatchObject({
       port: 0,
@@ -33,6 +37,8 @@ describe("loadConfig", () => {
       authTimeoutMs: 250,
       maxMessageBytes: 2048,
       maxDocBytes: 1024,
+      ratePerSecond: 5,
+      rateBurst: 20,
     });
   });
 
@@ -47,6 +53,8 @@ describe("loadConfig", () => {
     }
     expect(() => loadConfig({ ...base, SYNC_AUTH_TIMEOUT_MS: "0" })).toThrow(/≥ 1/);
     expect(() => loadConfig({ ...base, SYNC_PORT: "65536" })).toThrow(/≤ 65535/);
+    expect(() => loadConfig({ ...base, SYNC_RATE_PER_SEC: "0" })).toThrow(/SYNC_RATE_PER_SEC/);
+    expect(() => loadConfig({ ...base, SYNC_RATE_BURST: "x" })).toThrow(/SYNC_RATE_BURST/);
   });
 
   it("requires the message limit to be at least the document limit", () => {

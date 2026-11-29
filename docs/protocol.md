@@ -186,6 +186,12 @@ The defaults are design choices, to be checked by the M7 load test. Enforcement 
 | Auth deadline | `SYNC_AUTH_TIMEOUT_MS` | 5,000 ms | 4401 |
 | Slow consumer | `SYNC_MAX_BUFFERED_BYTES` | 8 MiB | 1013 |
 
+**How each limit is measured** (implemented in #35):
+- **Message size** is the frame's byte length. It's checked before decoding, so an oversized frame costs no parsing.
+- **Rate** counts every inbound frame, before decoding, including `auth` and malformed frames.
+- **Document size** is the length of the document's encoded state (`Y.encodeStateAsUpdate`). That's what memory, the wire and (from M4) storage pay for, not the visible text. Deleting scattered characters can **grow** it, because one run of text splits into many pieces. Measured on Yjs 13.6.33: 940 characters encode to 961 bytes, and to 6,768 after 300 scattered single-character deletes. An edit is refused only if the document *after* the edit would exceed the limit, so a delete that shrinks the document is accepted even at the limit.
+- **`doc-meta`** reports exact measurements. The server re-measures each time 5% of the limit in update bytes has arrived, and near the limit it measures the result on a copy before applying.
+
 **Constraints between the limits:**
 - The message limit must be at least the document limit, so any legal document fits in one step 2.
 - The buffer limit must be larger than the message limit.

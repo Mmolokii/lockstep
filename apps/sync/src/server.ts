@@ -14,6 +14,8 @@ export interface SyncServerOptions {
   authTimeoutMs?: number;
   maxMessageBytes?: number;
   maxDocBytes?: number;
+  ratePerSecond?: number;
+  rateBurst?: number;
 }
 
 export interface SyncServer {
@@ -27,6 +29,8 @@ export const DEFAULTS = {
   authTimeoutMs: 5_000,
   maxMessageBytes: 4 * 1024 * 1024,
   maxDocBytes: 4 * 1024 * 1024,
+  ratePerSecond: 60,
+  rateBurst: 300,
 } as const;
 
 const ROOM_PATH = /^\/rooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -51,7 +55,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const authTimeoutMs = options.authTimeoutMs ?? DEFAULTS.authTimeoutMs;
   const maxMessageBytes = options.maxMessageBytes ?? DEFAULTS.maxMessageBytes;
   const maxDocBytes = options.maxDocBytes ?? DEFAULTS.maxDocBytes;
-  const rooms = new RoomRegistry();
+  const ratePerSecond = options.ratePerSecond ?? DEFAULTS.ratePerSecond;
+  const rateBurst = options.rateBurst ?? DEFAULTS.rateBurst;
+  const rooms = new RoomRegistry(maxDocBytes);
 
   // Health and metrics endpoints arrive with #39 and #41.
   const http = createServer((_req, res) => {
@@ -79,7 +85,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       rooms,
       verifier: options.verifier,
       authTimeoutMs,
-      maxDocBytes,
+      maxMessageBytes,
+      ratePerSecond,
+      rateBurst,
       peer: {
         send: (frame) => ws.send(frame),
         close: (code, reason) => ws.close(code, reason),

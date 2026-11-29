@@ -11,6 +11,7 @@ import {
   sender,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
+import { TokenBucket } from "./rate-limit.ts";
 import type { Room, RoomRegistry } from "./room.ts";
 import type { TokenRole, TokenVerifier } from "./tokens.ts";
 
@@ -25,8 +26,12 @@ export interface ConnectionOptions {
   peer: Peer;
   rooms: RoomRegistry;
   verifier: TokenVerifier;
-  maxDocBytes: number;
   authTimeoutMs: number;
+  maxMessageBytes: number;
+  ratePerSecond: number;
+  rateBurst: number;
+  /** Milliseconds, for the rate limiter; injectable for tests. */
+  now?: () => number;
 }
 
 type State =
@@ -67,9 +72,11 @@ function isEmptyUpdate(update: Uint8Array): boolean | "invalid" {
 export class Connection {
   private state: State;
   private readonly options: ConnectionOptions;
+  private readonly bucket: TokenBucket;
 
   constructor(options: ConnectionOptions) {
     this.options = options;
+    this.bucket = new TokenBucket(options.ratePerSecond, options.rateBurst, options.now);
     const timer = setTimeout(
       () => this.close(CloseCode.InvalidToken, "auth timeout"),
       options.authTimeoutMs,
@@ -84,6 +91,18 @@ export class Connection {
   /** Called for every frame. `binary` is false for a text frame. */
   receive(data: Uint8Array, binary: boolean): void {
     if (this.state.kind === "closed") return;
+    // Limits come before decoding, so an oversized frame or a flood costs no parsing.
+    if (data.length > this.options.maxMessageBytes) {
+      this.close(
+        CloseCode.TooLarge,
+        `message of ${data.length} bytes exceeds ${this.options.maxMessageBytes}`,
+      );
+      return;
+    }
+    if (!this.bucket.take()) {
+      this.close(CloseCode.RateLimited, "rate limit exceeded");
+      return;
+    }
     if (!binary) {
       this.close(CloseCode.MalformedMessage, "text frame");
       return;
@@ -211,8 +230,8 @@ export class Connection {
     this.send({ type: "sync-step2", update: missing });
     if (!open.sentDocMeta) {
       open.sentDocMeta = true;
-      const docBytes = Y.encodeStateAsUpdate(open.room.doc).length;
-      this.send({ type: "doc-meta", docBytes, maxDocBytes: this.options.maxDocBytes });
+      const docBytes = open.room.docBytes();
+      this.send({ type: "doc-meta", docBytes, maxDocBytes: open.room.maxDocBytes });
     }
   }
 
@@ -235,10 +254,18 @@ export class Connection {
       return;
     }
     if (!empty) {
+      let outcome: "applied" | "too-large";
       try {
-        Y.applyUpdate(open.room.doc, update, this);
+        outcome = open.room.apply(update, this);
       } catch {
         this.close(CloseCode.MalformedMessage, "malformed: update");
+        return;
+      }
+      if (outcome === "too-large") {
+        this.close(
+          CloseCode.TooLarge,
+          `document would exceed ${open.room.maxDocBytes} bytes; update not applied`,
+        );
         return;
       }
     }
