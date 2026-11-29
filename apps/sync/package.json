@@ -1,0 +1,34 @@
+{
+  "name": "@lockstep/sync",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Lockstep sync server: rooms, the v1 wire protocol, per-message authorisation",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/index.ts"
+  },
+  "scripts": {
+    "build": "node build.ts",
+    "start": "node dist/main.js",
+    "dev": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
+  },
+  "dependencies": {
+    "@lockstep/protocol": "workspace:*",
+    "ws": "8.23.0",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.3",
+    "@types/ws": "8.18.2",
+    "@vitest/coverage-v8": "5.1.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

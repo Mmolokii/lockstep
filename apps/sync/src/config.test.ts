@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { loadConfig } from "./config.ts";
+import { generateKeyPair } from "./testing/keys.ts";
+
+const keys = generateKeyPair("k1");
+const base = { ROOM_TOKEN_PUBLIC_KEYS: keys.env };
+
+describe("loadConfig", () => {
+  it("applies RFC 0001's defaults", () => {
+    const config = loadConfig(base);
+    expect(config).toMatchObject({
+      port: 4444,
+      host: "127.0.0.1",
+      authTimeoutMs: 5000,
+      maxMessageBytes: 4 * 1024 * 1024,
+      maxDocBytes: 4 * 1024 * 1024,
+    });
+    expect([...config.publicKeys.keys()]).toEqual(["k1"]);
+  });
+
+  it("reads every variable", () => {
+    const config = loadConfig({
+      ...base,
+      SYNC_PORT: "0",
+      SYNC_HOST: "0.0.0.0",
+      SYNC_AUTH_TIMEOUT_MS: "250",
+      SYNC_MAX_MESSAGE_BYTES: "2048",
+      SYNC_MAX_DOC_BYTES: "1024",
+    });
+    expect(config).toMatchObject({
+      port: 0,
+      host: "0.0.0.0",
+      authTimeoutMs: 250,
+      maxMessageBytes: 2048,
+      maxDocBytes: 1024,
+    });
+  });
+
+  it("requires the token public keys", () => {
+    expect(() => loadConfig({})).toThrow(/ROOM_TOKEN_PUBLIC_KEYS is required/);
+    expect(() => loadConfig({ ROOM_TOKEN_PUBLIC_KEYS: "" })).toThrow(/is required/);
+  });
+
+  it("rejects values that aren't plain integers in range, naming the variable", () => {
+    for (const bad of ["-1", "1.5", "abc", "1e3", " 1", "99999999999999999999"]) {
+      expect(() => loadConfig({ ...base, SYNC_MAX_DOC_BYTES: bad })).toThrow(/SYNC_MAX_DOC_BYTES/);
+    }
+    expect(() => loadConfig({ ...base, SYNC_AUTH_TIMEOUT_MS: "0" })).toThrow(/≥ 1/);
+    expect(() => loadConfig({ ...base, SYNC_PORT: "65536" })).toThrow(/≤ 65535/);
+  });
+
+  it("requires the message limit to be at least the document limit", () => {
+    expect(() =>
+      loadConfig({ ...base, SYNC_MAX_MESSAGE_BYTES: "100", SYNC_MAX_DOC_BYTES: "101" }),
+    ).toThrow(/at least SYNC_MAX_DOC_BYTES/);
+  });
+});
