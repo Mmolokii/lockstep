@@ -74,7 +74,7 @@ Several sync instances serve the same room, fanning out updates through Redis pu
 | Sync instance crashes | Clients reconnect (with jitter) to another instance; unflushed updates come back from clients |
 | Deploy | Instances drain: close with 1012, flush, exit; clients reconnect immediately |
 | Redis unavailable | _To be designed in M7_ |
-| Postgres unavailable | `/readyz` fails; _behaviour to be designed in M4_ |
+| Postgres unavailable | Instances stay ready ([ADR 0012](docs/adr/0012-readiness-ignores-shared-dependencies.md)); clients keep editing and show "Saving" without `ack`s; buffer and alert designed in M4 (#65) |
 
 ## Decisions
 

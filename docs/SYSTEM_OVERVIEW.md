@@ -11,7 +11,7 @@
 > **Reconciliation (2026-11-26).** This overview was drafted separately from the build prompt. Where they disagreed, it now follows the decisions in `BUILD_PROMPT.md` §0, plus four changes made while merging the two:
 > 1. **Edits are acknowledged.** The server sends `ack { stateVector }`. "Synced" and "no acknowledged edit is lost" both mean edits covered by an ack (§3, §5).
 > 2. **One writer per document** when several instances share a room, plus periodic state-vector reconciliation, because Redis pub/sub is at-most-once (§2, §3, §6).
-> 3. **Readiness doesn't depend on shared dependencies.** If Redis or Postgres is down, every instance sees the same failure. Failing `/readyz` would pull *all* instances out of rotation and turn a partial degradation into a full outage. Instances stay ready, run degraded and raise alerts instead (§5). An ADR records this in M3.
+> 3. **Readiness doesn't depend on shared dependencies.** If Redis or Postgres is down, every instance sees the same failure. Failing `/readyz` would pull *all* instances out of rotation and turn a partial degradation into a full outage. Instances stay ready, run degraded and raise alerts instead (§5). Recorded in [ADR 0012](adr/0012-readiness-ignores-shared-dependencies.md).
 > 4. **WebKit, not Safari.** Playwright tests WebKit as Safari's stand-in. **No Changesets:** Lockstep is an app, not published packages, so release notes are generated from conventional commits on tagged GitHub Releases (§4, §10, §11).
 
 ---

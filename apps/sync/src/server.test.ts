@@ -38,12 +38,6 @@ describe("roomIdFromPath", () => {
 });
 
 describe("sync server", () => {
-  it("answers plain HTTP with 404 until the health endpoints land (#39)", async () => {
-    server = await startSyncServer({ port: 0, verifier });
-    const res = await fetch(`http://127.0.0.1:${server.port}/`);
-    expect(res.status).toBe(404);
-  });
-
   it("closes a socket on a non-room path with 4404 after the upgrade", async () => {
     server = await startSyncServer({ port: 0, verifier });
     const ws = new WebSocket(`ws://127.0.0.1:${server.port}/not-a-room`);
@@ -225,21 +219,31 @@ describe("graceful drain (#38)", () => {
     expect((await late.closed).code).toBe(1006); // never opened
   });
 
-  it("refuses an upgrade that was mid-request when the drain began, with 503", async () => {
+  it("while it runs, refuses new WebSockets with 503 but keeps answering health checks", async () => {
     server = await startSyncServer({ port: 0, verifier });
-    const socket = tcpConnect(server.port, "127.0.0.1");
+    const port = server.port;
+    // A client that never answers the close frame keeps the drain running until its budget.
+    const stalled = await connectStalledClient(port, DOC, tokenFor(keys, DOC));
+    await eventually(() => server?.rooms.get(DOC).size === 1, "the stalled client to join");
+    const drained = server.drain(1000);
+
+    const socket = tcpConnect(port, "127.0.0.1");
     await once(socket, "connect");
-    // Half a request: the connection is busy, so the drain doesn't close it as idle.
-    socket.write(`GET /rooms/${DOC} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n`);
-    await new Promise((r) => setTimeout(r, 20));
-    const drained = server.drain();
     socket.write(
-      "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      `GET /rooms/${DOC} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
     );
     const [reply] = (await once(socket, "data")) as [Buffer];
     expect(reply.toString("latin1").split("\r\n", 1)[0]).toBe("HTTP/1.1 503 Service Unavailable");
     socket.destroy();
-    await drained;
+
+    const ready = await fetch(`http://127.0.0.1:${port}/readyz`);
+    expect([ready.status, await ready.json()]).toEqual([503, { ready: false, reason: "draining" }]);
+    const live = await fetch(`http://127.0.0.1:${port}/healthz`);
+    expect(live.status).toBe(200);
+
+    stalled.destroy();
+    expect((await drained).clients).toBe(1);
+    await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
   });
 
   it("destroys sockets that haven't closed when the budget runs out", async () => {
@@ -265,5 +269,41 @@ describe("graceful drain (#38)", () => {
     const first = server.drain();
     expect(server.drain()).toBe(first);
     expect(await first).toMatchObject({ clients: 0, terminated: 0 });
+  });
+});
+
+describe("health endpoints (#39, ADR 0012)", () => {
+  const get = (path: string, init?: RequestInit) =>
+    fetch(`http://127.0.0.1:${server?.port}${path}`, init);
+
+  it("/healthz says the process answers", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const res = await get("/healthz");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ status: "ok" });
+  });
+
+  it("/readyz is true until a drain begins", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const res = await get("/readyz");
+    expect([res.status, await res.json()]).toEqual([200, { ready: true }]);
+  });
+
+  it("ignores query strings and answers HEAD without a body", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    expect((await get("/readyz?probe=fly")).status).toBe(200);
+    const head = await get("/healthz", { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+  });
+
+  it("refuses other methods with 405 and other paths with 404", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const post = await get("/healthz", { method: "POST" });
+    expect([post.status, post.headers.get("allow")]).toEqual([405, "GET, HEAD"]);
+    expect((await get("/")).status).toBe(404);
+    expect((await get("/healthz/extra")).status).toBe(404);
   });
 });
