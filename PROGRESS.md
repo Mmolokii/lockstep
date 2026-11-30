@@ -78,6 +78,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#37**: server heartbeats. WebSocket protocol pings every `SYNC_HEARTBEAT_MS` (30 s); a socket that misses one is destroyed, so a half-open connection is reaped within two intervals
 - **#38**: graceful drain on SIGTERM. The server stops accepting, closes clients with 1012, destroys stragglers at `SYNC_DRAIN_BUDGET_MS` (4 s), and exits 0. Measured SIGTERM to exit: 3.3–4.4 ms with two clients (Apple M4, localhost)
 - **#39**: `/healthz` and `/readyz`. Readiness is false only while draining, and never checks Postgres or Redis ([ADR 0012](docs/adr/0012-readiness-ignores-shared-dependencies.md)). During a drain, HTTP stays up so health checks can see it
+- **#40**: structured JSON logs. Every line about a socket carries a `connId`, and each close is logged once with who closed it, the code, sizes and duration. A test sends a marker through every client-controlled field (text, presence, frames, tokens, path, close reason) and checks it appears in no encoding
 
 ## Known issues
 

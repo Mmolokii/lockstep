@@ -48,7 +48,7 @@ async function startLogged(extra: { heartbeatMs?: number } = {}) {
  */
 function leakPatterns(text: string): RegExp[] {
   const bytes = Buffer.from(text);
-  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+  const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
   const base64 = [0, 1, 2].flatMap((shift) => {
     const shifted = Buffer.concat([Buffer.alloc(shift), bytes]);
     // Drop the groups that mix in the prefix or the padding.
@@ -57,7 +57,7 @@ function leakPatterns(text: string): RegExp[] {
   });
   const decimals = [...bytes];
   return [
-    ...[text, bytes.toString("hex"), ...base64].map((s) => new RegExp(escape(s))),
+    ...[text, bytes.toString("hex"), ...base64].map((s) => new RegExp(literal(s))),
     new RegExp(decimals.join(",")),
     // Quotes are escaped (\") when that JSON ends up inside a string field.
     new RegExp(decimals.map((b) => `\\\\?"\\d+\\\\?":${b}`).join(",")),

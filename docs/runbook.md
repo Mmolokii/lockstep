@@ -74,6 +74,26 @@ From M4, the drain also flushes every room to Postgres before closing (#64).
 
 Measured on Apple M4, localhost, two clients: SIGTERM to exit in 3.3–4.4 ms over 5 runs; the drain itself ~1 ms.
 
+## Read sync server logs · _implemented (#40)_
+
+The sync server writes one JSON object per line to stdout: `time`, `level` and `msg` first, then flat fields. `LOG_LEVEL` sets the threshold (`debug`, `info`, `warn` or `error`; default `info`).
+
+Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `jq 'select(.connId == "…")'` gives one connection's story.
+
+| `msg` | Level | Fields |
+|---|---|---|
+| `listening` | info | `port` |
+| `connection.open` | info | — |
+| `connection.authenticated` | info | `userId`, `tokenId` (the token's `jti`), `role`, `traceId` if the client sent one |
+| `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-room`, … |
+| `connection.close` | info, or warn when the server closed it for anything but a drain | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
+| `connection.rejected` | info | `code` (4404: not a room path) |
+| `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
+| `upgrade.refused` | debug | `reason`: `draining` |
+| `draining`, `drained` | info | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
+
+**What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.
+
 ## Restore the database · _not operational yet (M8)_
 
 Neon point-in-time restore, tested once and timed (RTO target: under 1 hour). Record the actual RPO of the chosen plan here.
