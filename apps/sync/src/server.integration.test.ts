@@ -375,11 +375,20 @@ describe("sync server walking skeleton", () => {
       expect(elapsed).toBeLessThan(BUDGET);
       expect(await a.closed).toEqual({ code: 1012, reason: "server restarting" });
       expect(await b.closed).toEqual({ code: 1012, reason: "server restarting" });
-      expect(lines.find((l) => l.msg === "draining")).toEqual({
+      expect(lines.find((l) => l.msg === "draining")).toMatchObject({
+        level: "info",
         msg: "draining",
         signal: "SIGTERM",
         budgetMs: BUDGET,
       });
+      expect(lines.find((l) => l.msg === "draining")?.time).toMatch(/^\d{4}-\d\d-\d\dT/);
+      // The real process logs each client's close, with its connection ID (#40).
+      const closes = lines.filter((l) => l.msg === "connection.close");
+      expect(closes.map((l) => [l.initiator, l.code, l.reason])).toEqual([
+        ["server", 1012, "server restarting"],
+        ["server", 1012, "server restarting"],
+      ]);
+      expect(new Set(closes.map((l) => l.connId)).size).toBe(2);
       expect(lines.find((l) => l.msg === "drained")).toMatchObject({
         msg: "drained",
         clients: 2,
