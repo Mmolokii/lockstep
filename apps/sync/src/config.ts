@@ -1,4 +1,5 @@
 import type { KeyObject } from "node:crypto";
+import { isLogLevel, LOG_LEVELS, type LogLevel } from "./log.ts";
 import { DEFAULTS } from "./server.ts";
 import { parsePublicKeys } from "./tokens.ts";
 
@@ -14,6 +15,7 @@ export interface SyncConfig {
   heartbeatMs: number;
   drainBudgetMs: number;
   publicKeys: Map<string, KeyObject>;
+  logLevel: LogLevel;
 }
 
 type Env = Record<string, string | undefined>;
@@ -25,6 +27,13 @@ function integer(env: Env, name: string, fallback: number, min: number): number 
     throw new Error(`${name} must be an integer ≥ ${min}, got "${raw}"`);
   }
   return Number(raw);
+}
+
+function logLevel(env: Env): LogLevel {
+  const raw = env.LOG_LEVEL;
+  if (raw === undefined || raw === "") return "info";
+  if (!isLogLevel(raw)) throw new Error(`LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}`);
+  return raw;
 }
 
 /** Reads and validates the sync server's environment. Throws with the variable's name. */
@@ -45,6 +54,7 @@ export function loadConfig(env: Env): SyncConfig {
     heartbeatMs: integer(env, "SYNC_HEARTBEAT_MS", DEFAULTS.heartbeatMs, 1),
     drainBudgetMs: integer(env, "SYNC_DRAIN_BUDGET_MS", DEFAULTS.drainBudgetMs, 1),
     publicKeys: parsePublicKeys(keys),
+    logLevel: logLevel(env),
   };
   if (config.port > 65_535) throw new Error(`SYNC_PORT must be ≤ 65535, got ${config.port}`);
   // RFC 0001: any legal document must fit in one step 2.

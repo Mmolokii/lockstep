@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CloseCode } from "@lockstep/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { Connection } from "./connection.ts";
+import { type Logger, silentLogger } from "./log.ts";
 import { RoomRegistry } from "./room.ts";
 import type { TokenVerifier } from "./tokens.ts";
 
@@ -29,6 +31,8 @@ export interface SyncServerOptions {
   drainBudgetMs?: number;
   /** Called when the server closes a connection, with the code and reason (no contents). */
   onConnectionClosed?: (info: { docId: string; code: number; reason: string }) => void;
+  /** Structured logs (#40). Defaults to silent, so tests and embedders stay quiet. */
+  logger?: Logger;
 }
 
 export interface DrainResult {
@@ -96,10 +100,11 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const slowConsumerGraceMs = options.slowConsumerGraceMs ?? DEFAULTS.slowConsumerGraceMs;
   const heartbeatMs = options.heartbeatMs ?? DEFAULTS.heartbeatMs;
   const drainBudgetMs = options.drainBudgetMs ?? DEFAULTS.drainBudgetMs;
+  const log = options.logger ?? silentLogger;
   let drainPromise: Promise<DrainResult> | undefined;
-  /** Sockets that answered the last ping, and each room socket's document. */
+  /** Sockets that answered the last ping, and each room socket's connection. */
   const alive = new WeakSet<WebSocket>();
-  const docOf = new WeakMap<WebSocket, string>();
+  const connectionOf = new WeakMap<WebSocket, Connection>();
   const rooms = new RoomRegistry(maxDocBytes);
 
   // ADR 0012: liveness says the process answers; readiness says it should get
@@ -134,25 +139,34 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     if (drainPromise !== undefined) {
       // Draining: no new WebSockets. HTTP stays up so /readyz can say so (ADR 0012).
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      log.debug("upgrade.refused", { reason: "draining" });
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, roomIdFromPath(req.url)));
   });
 
   function attach(ws: WebSocket, docId: string | undefined): void {
+    // Every line about this socket carries its connection ID (#40).
+    const connLog = log.child({ connId: randomUUID(), docId });
     // Errors (such as a frame over maxPayload) also close the socket; the
-    // close handler below does the cleanup. Logging arrives with #40.
-    ws.on("error", () => undefined);
+    // close handler below does the cleanup. ws error codes name the problem,
+    // never the frame's bytes.
+    ws.on("error", (error: Error & { code?: string }) => {
+      connLog.warn("connection.error", { error: error.code ?? error.name });
+    });
     if (docId === undefined) {
       // Accepted then closed, so the client sees a reason instead of a bare 1006.
+      // The path itself isn't logged: it's whatever the client sent.
+      connLog.info("connection.rejected", { code: CloseCode.RoomNotFound });
       ws.close(CloseCode.RoomNotFound, "not a room path");
       return;
     }
     alive.add(ws);
-    docOf.set(ws, docId);
     ws.on("pong", () => alive.add(ws));
+    connLog.info("connection.open");
     const connection = new Connection({
       docId,
+      log: connLog,
       rooms,
       verifier: options.verifier,
       authTimeoutMs,
@@ -177,7 +191,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     ws.on("message", (data, isBinary) => {
       connection.receive(data as Buffer, isBinary);
     });
-    ws.on("close", () => connection.dispose());
+    connectionOf.set(ws, connection);
+    ws.on("close", (code) => connection.dispose(code));
   }
 
   // RFC 0001, Heartbeats. Browsers answer protocol pings without any app code.
@@ -186,11 +201,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
       if (!alive.has(ws)) {
+        connectionOf.get(ws)?.closedByServer(1006, "no pong within heartbeat");
         ws.terminate();
-        const docId = docOf.get(ws);
-        if (docId !== undefined) {
-          options.onConnectionClosed?.({ docId, code: 1006, reason: "no pong within heartbeat" });
-        }
         continue;
       }
       alive.delete(ws);
@@ -235,15 +247,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
           open.delete(ws);
           if (open.size === 0) done();
         });
-        const docId = docOf.get(ws);
+        connectionOf.get(ws)?.closedByServer(CloseCode.ServiceRestart, "server restarting");
         ws.close(CloseCode.ServiceRestart, "server restarting");
-        if (docId !== undefined) {
-          options.onConnectionClosed?.({
-            docId,
-            code: CloseCode.ServiceRestart,
-            reason: "server restarting",
-          });
-        }
       }
     });
     return drainPromise;

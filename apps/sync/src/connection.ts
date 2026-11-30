@@ -11,6 +11,7 @@ import {
   sender,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
+import { type Logger, silentLogger } from "./log.ts";
 import { TokenBucket } from "./rate-limit.ts";
 import type { Room, RoomRegistry } from "./room.ts";
 import type { TokenRole, TokenVerifier } from "./tokens.ts";
@@ -36,9 +37,14 @@ export interface ConnectionOptions {
   rateBurst: number;
   /** Milliseconds, for the rate limiter; injectable for tests. */
   now?: () => number;
-  /** Called once when the server closes this connection (logging, #40; tests). */
+  /** Called once when the server closes this connection (tests). */
   onClose?: (code: number, reason: string) => void;
+  /** Already carries this connection's `connId` and `docId` (#40). */
+  log?: Logger;
 }
+
+/** Closes that are routine: a deploy, or a clean goodbye. Anything else the server closes is a warning. */
+const ROUTINE_CLOSES: ReadonlySet<number> = new Set([CloseCode.Normal, CloseCode.ServiceRestart]);
 
 type State =
   | { kind: "awaiting-auth"; timer: ReturnType<typeof setTimeout> }
@@ -79,9 +85,23 @@ export class Connection {
   private state: State;
   private readonly options: ConnectionOptions;
   private readonly bucket: TokenBucket;
+  private readonly log: Logger;
+  private readonly now: () => number;
+  private readonly openedAt: number;
+  /** Set when the server decided to close, so the close line says why. */
+  private serverClose: { code: number; reason: string } | undefined;
+  private logged = false;
+  /** Traffic counters for the close line: sizes, never contents. */
+  private framesIn = 0;
+  private bytesIn = 0;
+  private framesOut = 0;
+  private bytesOut = 0;
 
   constructor(options: ConnectionOptions) {
     this.options = options;
+    this.log = options.log ?? silentLogger;
+    this.now = options.now ?? (() => performance.now());
+    this.openedAt = this.now();
     this.bucket = new TokenBucket(options.ratePerSecond, options.rateBurst, options.now);
     const timer = setTimeout(
       () => this.close(CloseCode.InvalidToken, "auth timeout"),
@@ -97,6 +117,8 @@ export class Connection {
   /** Called for every frame. `binary` is false for a text frame. */
   receive(data: Uint8Array, binary: boolean): void {
     if (this.state.kind === "closed") return;
+    this.framesIn += 1;
+    this.bytesIn += data.length;
     // Limits come before decoding, so an oversized frame or a flood costs no parsing.
     if (data.length > this.options.maxMessageBytes) {
       this.close(
@@ -128,28 +150,74 @@ export class Connection {
         this.close(CloseCode.InvalidToken, "message before auth");
         return;
       }
-      this.authenticate(message.token);
+      this.authenticate(message.token, message.traceId);
       return;
     }
     this.handle(message, this.state);
   }
 
-  /** The socket closed, from either side. */
-  dispose(): void {
+  /**
+   * The server is closing this socket itself, outside the protocol (a drain,
+   * a missed heartbeat): record why, so the close line says so.
+   */
+  closedByServer(code: number, reason: string): void {
+    if (this.state.kind === "closed") return;
     this.leave();
     this.state = { kind: "closed" };
+    this.serverClose = { code, reason };
+    this.options.onClose?.(code, reason);
   }
 
-  private authenticate(token: string): void {
+  /**
+   * The socket closed, from either side. `code` is the one the socket
+   * reported. A client's own close reason is never logged: it's text the
+   * client chose, so it could hold anything.
+   */
+  dispose(code?: number): void {
+    this.leave();
+    this.state = { kind: "closed" };
+    if (this.logged) return;
+    this.logged = true;
+    const fields = {
+      durationMs: Math.round(this.now() - this.openedAt),
+      framesIn: this.framesIn,
+      bytesIn: this.bytesIn,
+      framesOut: this.framesOut,
+      bytesOut: this.bytesOut,
+    };
+    const server = this.serverClose;
+    if (server === undefined) {
+      this.log.info("connection.close", { initiator: "client", code, ...fields });
+      return;
+    }
+    const level = ROUTINE_CLOSES.has(server.code) ? "info" : "warn";
+    this.log[level]("connection.close", {
+      initiator: "server",
+      code: server.code,
+      reason: server.reason,
+      ...fields,
+    });
+  }
+
+  private authenticate(token: string, traceId: string): void {
     const verified = this.options.verifier.verify(token);
     if (!verified.ok) {
+      this.log.warn("connection.auth_failed", { reason: verified.reason });
       this.close(CloseCode.InvalidToken, `token ${verified.reason}`);
       return;
     }
     if (verified.claims.doc !== this.options.docId) {
+      this.log.warn("connection.auth_failed", { reason: "wrong-room" });
       this.close(CloseCode.Forbidden, "token is for another room");
       return;
     }
+    // IDs only: the user, the token's own ID and the client's trace ID, never the token.
+    this.log.info("connection.authenticated", {
+      userId: verified.claims.sub,
+      tokenId: verified.claims.jti,
+      role: verified.claims.role,
+      traceId: traceId === "" ? undefined : traceId,
+    });
     const room = this.options.rooms.get(this.options.docId);
     this.leave();
     this.state = { kind: "open", room, role: verified.claims.role, sentDocMeta: false };
@@ -294,6 +362,8 @@ export class Connection {
    * past the threshold it's closed with 1013 and resyncs when it reconnects.
    */
   private transmit(frame: Uint8Array): void {
+    this.framesOut += 1;
+    this.bytesOut += frame.length;
     this.options.peer.send(frame);
     const buffered = this.options.peer.bufferedAmount();
     if (buffered > this.options.maxBufferedBytes) {
@@ -313,6 +383,7 @@ export class Connection {
     if (this.state.kind === "closed") return;
     this.leave();
     this.state = { kind: "closed" };
+    this.serverClose = { code, reason };
     this.options.peer.close(code, reason);
     this.options.onClose?.(code, reason);
   }
