@@ -19,6 +19,12 @@ export interface SyncServerOptions {
   maxBufferedBytes?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
   slowConsumerGraceMs?: number;
+  /**
+   * Interval between WebSocket protocol pings (#37). A socket that hasn't
+   * answered the previous ping by the next one is destroyed, so a dead
+   * connection is reaped within two intervals.
+   */
+  heartbeatMs?: number;
   /** Called when the server closes a connection, with the code and reason (no contents). */
   onConnectionClosed?: (info: { docId: string; code: number; reason: string }) => void;
 }
@@ -40,6 +46,7 @@ export const DEFAULTS = {
   rateBurst: 300,
   maxBufferedBytes: 8 * 1024 * 1024,
   slowConsumerGraceMs: 1_000,
+  heartbeatMs: 30_000,
 } as const;
 
 const ROOM_PATH = /^\/rooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -68,6 +75,10 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const rateBurst = options.rateBurst ?? DEFAULTS.rateBurst;
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULTS.maxBufferedBytes;
   const slowConsumerGraceMs = options.slowConsumerGraceMs ?? DEFAULTS.slowConsumerGraceMs;
+  const heartbeatMs = options.heartbeatMs ?? DEFAULTS.heartbeatMs;
+  /** Sockets that answered the last ping, and each room socket's document. */
+  const alive = new WeakSet<WebSocket>();
+  const docOf = new WeakMap<WebSocket, string>();
   const rooms = new RoomRegistry(maxDocBytes);
 
   // Health and metrics endpoints arrive with #39 and #41.
@@ -91,6 +102,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       ws.close(CloseCode.RoomNotFound, "not a room path");
       return;
     }
+    alive.add(ws);
+    docOf.set(ws, docId);
+    ws.on("pong", () => alive.add(ws));
     const connection = new Connection({
       docId,
       rooms,
@@ -120,7 +134,31 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     ws.on("close", () => connection.dispose());
   }
 
-  const port = await listen(http, options.port, options.host ?? "127.0.0.1");
+  // RFC 0001, Heartbeats. Browsers answer protocol pings without any app code.
+  // A half-open TCP connection can't complete a close handshake, so a socket
+  // that missed a ping is destroyed, not closed.
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (!alive.has(ws)) {
+        ws.terminate();
+        const docId = docOf.get(ws);
+        if (docId !== undefined) {
+          options.onConnectionClosed?.({ docId, code: 1006, reason: "no pong within heartbeat" });
+        }
+        continue;
+      }
+      alive.delete(ws);
+      ws.ping();
+    }
+  }, heartbeatMs);
+  heartbeat.unref();
+
+  const port = await listen(http, options.port, options.host ?? "127.0.0.1").catch(
+    (error: unknown) => {
+      clearInterval(heartbeat);
+      throw error;
+    },
+  );
 
   return {
     port,
@@ -129,6 +167,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     close: () =>
       new Promise<void>((resolve) => {
         // Graceful drain with 1012 is #38; this is an immediate stop.
+        clearInterval(heartbeat);
         for (const client of wss.clients) client.terminate();
         wss.close();
         http.close(() => resolve());

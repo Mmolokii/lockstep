@@ -138,7 +138,7 @@ An `ack` with state vector *S* means two things:
 ## Heartbeats
 
 - **Client:** sends `ping` every 20 s. No matching `pong` within 10 s → the client closes and reconnects.
-- **Server:** reaps dead connections with WebSocket protocol pings every 30 s.
+- **Server:** sends WebSocket protocol pings every `SYNC_HEARTBEAT_MS` (default 30 s); browsers answer them without any app code. A socket that hasn't answered by the next ping is destroyed, not closed, because a half-open connection can't complete a close handshake. So a dead connection is reaped within two intervals, and its presence is removed (#37).
 
 ## Authorisation (checked on every message)
 
