@@ -40,19 +40,27 @@ async function startLogged(extra: { heartbeatMs?: number } = {}) {
   return { lines, parsed, port: server.port };
 }
 
-/** Every form the marker's bytes could take in a log line. */
-function encodings(text: string): string[] {
+/**
+ * Patterns for every form the marker's bytes could take in a log line, at
+ * any position inside a frame: raw, hex, base64 at each of the three byte
+ * alignments, a Buffer's or array's JSON (`[76,111,...]`), and a Uint8Array's
+ * JSON (`{"0":76,"1":111,...}`).
+ */
+function leakPatterns(text: string): RegExp[] {
   const bytes = Buffer.from(text);
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
+  const base64 = [0, 1, 2].flatMap((shift) => {
+    const shifted = Buffer.concat([Buffer.alloc(shift), bytes]);
+    // Drop the groups that mix in the prefix or the padding.
+    const inner = (encoded: string) => encoded.slice(shift === 0 ? 0 : 4, -4);
+    return [inner(shifted.toString("base64")), inner(shifted.toString("base64url"))];
+  });
+  const decimals = [...bytes];
   return [
-    text,
-    bytes.toString("hex"),
-    bytes.toString("base64"),
-    bytes.toString("base64url"),
-    // A Uint8Array passed to JSON.stringify: {"0":76,"1":111,...}
-    JSON.stringify(Object.fromEntries([...bytes.subarray(0, 4)].map((b, i) => [i, b]))).slice(
-      1,
-      -1,
-    ),
+    ...[text, bytes.toString("hex"), ...base64].map((s) => new RegExp(escape(s))),
+    new RegExp(decimals.join(",")),
+    // Quotes are escaped (\") when that JSON ends up inside a string field.
+    new RegExp(decimals.map((b) => `\\\\?"\\d+\\\\?":${b}`).join(",")),
   ];
 }
 
@@ -151,7 +159,7 @@ describe("structured logs (#40)", () => {
 
     // And none of it carries what clients sent.
     const all = lines.join("\n");
-    for (const form of encodings(MARKER)) expect(all).not.toContain(form);
+    for (const pattern of leakPatterns(MARKER)) expect(all).not.toMatch(pattern);
     for (const token of tokens) {
       const [, payload, signature] = token.split(".");
       expect(all).not.toContain(payload);
