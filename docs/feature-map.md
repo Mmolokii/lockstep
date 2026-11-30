@@ -57,5 +57,5 @@ Every v1 feature: how a user reaches it, how to drive it without a browser, its 
 |---|---|---|---|---|
 | Environment check | — | `verify doctor` | ✅ | Port checks fail if a dev server is already running. That's correct, not flaky. |
 | Deployed environment works | After each deploy | `verify smoke` *(pending #52)* | ⚪ M3.5 | Deploys fail while smoke is pending; that's the gate working. |
-| Zero-downtime deploys | Merge to `main` | Drill in #53 | ⚪ M3.5 | Drain closes with 1012 and clients reconnect with jitter. A 1006 during a deploy means the drain didn't run. |
+| Zero-downtime deploys | Merge to `main` | Drill in #53; drain tested in `apps/sync` (SIGTERM against a real process) | 🟡 M3: drain built (#38); deploy drill M3.5 | Drain closes with 1012 and clients reconnect with jitter. A 1006 during a deploy means the drain didn't run. |
 | Horizontal scaling | — | Chaos test *(M7)* | ⚪ M7 | Pub/sub is at-most-once; state-vector reconciliation repairs drift (ADR 0007). |

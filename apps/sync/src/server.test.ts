@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { connect as tcpConnect } from "node:net";
 import { CloseCode, encodeAwarenessUpdate, parseAwarenessUpdate } from "@lockstep/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { roomIdFromPath, type SyncServer, startSyncServer } from "./server.ts";
@@ -188,5 +190,80 @@ describe("heartbeats (#37)", () => {
     client.doc.getText("content").insert(0, "still connected");
     await client.waitUntilSynced();
     client.close();
+  });
+});
+
+describe("graceful drain (#38)", () => {
+  it("closes every client with 1012 and reports each close", async () => {
+    const closes: { code: number; reason: string }[] = [];
+    server = await startSyncServer({
+      port: 0,
+      verifier,
+      onConnectionClosed: ({ code, reason }) => closes.push({ code, reason }),
+    });
+    const a = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    const b = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await Promise.all([a.handshake, b.handshake]);
+    expect(server.isDraining()).toBe(false);
+
+    const result = await server.drain(2000);
+    expect(server.isDraining()).toBe(true);
+    expect(result).toMatchObject({ clients: 2, terminated: 0 });
+    expect(result.durationMs).toBeLessThan(2000);
+    const expected = { code: 1012, reason: "server restarting" };
+    expect(await a.closed).toEqual(expected);
+    expect(await b.closed).toEqual(expected);
+    expect(closes).toEqual([expected, expected]);
+  });
+
+  it("stops accepting connections once it begins", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const port = server.port;
+    await server.drain();
+    await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+    const late = connectClient({ port, docId: DOC, token: tokenFor(keys, DOC) });
+    expect((await late.closed).code).toBe(1006); // never opened
+  });
+
+  it("refuses an upgrade that was mid-request when the drain began, with 503", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const socket = tcpConnect(server.port, "127.0.0.1");
+    await once(socket, "connect");
+    // Half a request: the connection is busy, so the drain doesn't close it as idle.
+    socket.write(`GET /rooms/${DOC} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    const drained = server.drain();
+    socket.write(
+      "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    );
+    const [reply] = (await once(socket, "data")) as [Buffer];
+    expect(reply.toString("latin1").split("\r\n", 1)[0]).toBe("HTTP/1.1 503 Service Unavailable");
+    socket.destroy();
+    await drained;
+  });
+
+  it("destroys sockets that haven't closed when the budget runs out", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const healthy = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await healthy.handshake;
+    // Never reads, so it never answers the close frame.
+    const stalled = await connectStalledClient(server.port, DOC, tokenFor(keys, DOC));
+    await eventually(() => server?.rooms.get(DOC).size === 2, "the stalled client to join");
+
+    const BUDGET = 200;
+    const result = await server.drain(BUDGET);
+    expect(result).toMatchObject({ clients: 2, terminated: 1 });
+    expect(result.durationMs).toBeGreaterThanOrEqual(BUDGET - 5);
+    expect(result.durationMs).toBeLessThan(BUDGET + 100);
+    expect(server.socketCount()).toBe(0);
+    expect((await healthy.closed).code).toBe(1012);
+    stalled.destroy();
+  });
+
+  it("resolves at once with no clients, and a second call returns the same drain", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const first = server.drain();
+    expect(server.drain()).toBe(first);
+    expect(await first).toMatchObject({ clients: 0, terminated: 0 });
   });
 });

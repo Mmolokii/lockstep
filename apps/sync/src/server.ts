@@ -25,13 +25,31 @@ export interface SyncServerOptions {
    * connection is reaped within two intervals.
    */
   heartbeatMs?: number;
+  /** How long a drain may take before remaining sockets are destroyed (#38). */
+  drainBudgetMs?: number;
   /** Called when the server closes a connection, with the code and reason (no contents). */
   onConnectionClosed?: (info: { docId: string; code: number; reason: string }) => void;
+}
+
+export interface DrainResult {
+  /** Sockets that were open when the drain began. */
+  clients: number;
+  /** Of those, how many hadn't closed by the budget and were destroyed. */
+  terminated: number;
+  durationMs: number;
 }
 
 export interface SyncServer {
   readonly port: number;
   readonly rooms: RoomRegistry;
+  /** True once a drain has begun: readiness reports false (#39). */
+  isDraining(): boolean;
+  /**
+   * Graceful shutdown (#38): stop accepting connections, close every client
+   * with 1012 so it reconnects elsewhere, and destroy whatever hasn't closed
+   * by the budget. Calling it again returns the same drain.
+   */
+  drain(budgetMs?: number): Promise<DrainResult>;
   /** Open WebSockets, including ones closing but not yet destroyed. */
   socketCount(): number;
   close(): Promise<void>;
@@ -47,6 +65,7 @@ export const DEFAULTS = {
   maxBufferedBytes: 8 * 1024 * 1024,
   slowConsumerGraceMs: 1_000,
   heartbeatMs: 30_000,
+  drainBudgetMs: 4_000,
 } as const;
 
 const ROOM_PATH = /^\/rooms\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -76,6 +95,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const maxBufferedBytes = options.maxBufferedBytes ?? DEFAULTS.maxBufferedBytes;
   const slowConsumerGraceMs = options.slowConsumerGraceMs ?? DEFAULTS.slowConsumerGraceMs;
   const heartbeatMs = options.heartbeatMs ?? DEFAULTS.heartbeatMs;
+  const drainBudgetMs = options.drainBudgetMs ?? DEFAULTS.drainBudgetMs;
+  let drainPromise: Promise<DrainResult> | undefined;
   /** Sockets that answered the last ping, and each room socket's document. */
   const alive = new WeakSet<WebSocket>();
   const docOf = new WeakMap<WebSocket, string>();
@@ -90,6 +111,11 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * maxMessageBytes });
 
   http.on("upgrade", (req, socket, head) => {
+    if (drainPromise !== undefined) {
+      // Only reachable on a connection opened before the drain; new ones are refused.
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, roomIdFromPath(req.url)));
   });
 
@@ -160,13 +186,56 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     },
   );
 
+  const drain = (budgetMs = drainBudgetMs): Promise<DrainResult> => {
+    drainPromise ??= new Promise<DrainResult>((resolve) => {
+      const started = performance.now();
+      clearInterval(heartbeat);
+      http.close(); // stop accepting new TCP connections
+      const open = new Set(wss.clients);
+      const clients = open.size;
+      let terminated = 0;
+      // Resolves only once every socket has really closed, including destroyed ones.
+      const done = () => {
+        clearTimeout(deadline);
+        wss.close();
+        resolve({ clients, terminated, durationMs: Math.round(performance.now() - started) });
+      };
+      const deadline = setTimeout(() => {
+        terminated = open.size;
+        for (const ws of open) ws.terminate();
+      }, budgetMs);
+      if (clients === 0) {
+        done();
+        return;
+      }
+      for (const ws of open) {
+        ws.once("close", () => {
+          open.delete(ws);
+          if (open.size === 0) done();
+        });
+        const docId = docOf.get(ws);
+        ws.close(CloseCode.ServiceRestart, "server restarting");
+        if (docId !== undefined) {
+          options.onConnectionClosed?.({
+            docId,
+            code: CloseCode.ServiceRestart,
+            reason: "server restarting",
+          });
+        }
+      }
+    });
+    return drainPromise;
+  };
+
   return {
     port,
     rooms,
+    isDraining: () => drainPromise !== undefined,
+    drain,
     socketCount: () => wss.clients.size,
     close: () =>
       new Promise<void>((resolve) => {
-        // Graceful drain with 1012 is #38; this is an immediate stop.
+        // An immediate stop, for tests. Production shuts down with drain().
         clearInterval(heartbeat);
         for (const client of wss.clients) client.terminate();
         wss.close();

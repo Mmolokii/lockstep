@@ -338,6 +338,79 @@ describe("sync server walking skeleton", () => {
     expect(await converged([a, b])).toBe(content);
   }
 
+  describe("SIGTERM drains the real process (#38)", () => {
+    /** Spawns `node src/main.ts` and returns its port plus a reader for its JSON log lines. */
+    async function spawnWithLog(extraEnv: Record<string, string>) {
+      child = spawn(process.execPath, ["src/main.ts"], {
+        env: {
+          PATH: process.env.PATH,
+          SYNC_PORT: "0",
+          ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const lines: Record<string, unknown>[] = [];
+      const reader = createInterface({ input: child.stdout as NodeJS.ReadableStream });
+      reader.on("line", (line) => lines.push(JSON.parse(line) as Record<string, unknown>));
+      await eventually(() => lines.some((l) => l.msg === "listening"), "the listening line");
+      const port = (lines.find((l) => l.msg === "listening") as { port: number }).port;
+      return { port, lines, proc: child };
+    }
+
+    it("stops accepting, closes clients with 1012, and exits 0 within the budget", async () => {
+      const BUDGET = 1000;
+      const { port, lines, proc } = await spawnWithLog({ SYNC_DRAIN_BUDGET_MS: String(BUDGET) });
+      const a = join(port);
+      const b = join(port);
+      await Promise.all([a.handshake, b.handshake]);
+
+      const sent = performance.now();
+      const exited = once(proc, "exit") as Promise<[number | null, string | null]>;
+      proc.kill("SIGTERM");
+      const [code] = await exited;
+      const elapsed = performance.now() - sent;
+
+      expect(code).toBe(0);
+      expect(elapsed).toBeLessThan(BUDGET);
+      expect(await a.closed).toEqual({ code: 1012, reason: "server restarting" });
+      expect(await b.closed).toEqual({ code: 1012, reason: "server restarting" });
+      expect(lines.find((l) => l.msg === "draining")).toEqual({
+        msg: "draining",
+        signal: "SIGTERM",
+        budgetMs: BUDGET,
+      });
+      expect(lines.find((l) => l.msg === "drained")).toMatchObject({
+        msg: "drained",
+        clients: 2,
+        terminated: 0,
+      });
+      // Nothing is listening any more.
+      const late = join(port);
+      expect((await late.closed).code).toBe(1006);
+    });
+
+    it("exits within the budget even when a client never finishes closing", async () => {
+      const BUDGET = 300;
+      const { port, lines, proc } = await spawnWithLog({ SYNC_DRAIN_BUDGET_MS: String(BUDGET) });
+      const stalled = await connectStalledClient(port, DOC, tokenFor(keys, DOC));
+      const watcher = join(port);
+      await watcher.handshake;
+
+      const sent = performance.now();
+      const exited = once(proc, "exit") as Promise<[number | null, string | null]>;
+      proc.kill("SIGTERM");
+      const [code] = await exited;
+      const elapsed = performance.now() - sent;
+      stalled.destroy();
+
+      expect(code).toBe(0);
+      expect(elapsed).toBeGreaterThanOrEqual(BUDGET - 10);
+      expect(elapsed).toBeLessThan(BUDGET + 500); // the budget, plus process exit
+      expect(lines.find((l) => l.msg === "drained")).toMatchObject({ clients: 2, terminated: 1 });
+    });
+  });
+
   it("runs as a process straight from source (Node type stripping)", async () => {
     await editTogether(await spawnServer("src/main.ts"), "from source");
   });

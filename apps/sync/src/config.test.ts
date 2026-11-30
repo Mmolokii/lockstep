@@ -18,6 +18,7 @@ describe("loadConfig", () => {
       rateBurst: 300,
       maxBufferedBytes: 8 * 1024 * 1024,
       heartbeatMs: 30_000,
+      drainBudgetMs: 4_000,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
   });
@@ -34,6 +35,7 @@ describe("loadConfig", () => {
       SYNC_RATE_BURST: "20",
       SYNC_MAX_BUFFERED_BYTES: "4096",
       SYNC_HEARTBEAT_MS: "500",
+      SYNC_DRAIN_BUDGET_MS: "250",
     });
     expect(config).toMatchObject({
       port: 0,
@@ -45,6 +47,7 @@ describe("loadConfig", () => {
       rateBurst: 20,
       maxBufferedBytes: 4096,
       heartbeatMs: 500,
+      drainBudgetMs: 250,
     });
   });
 
@@ -62,6 +65,9 @@ describe("loadConfig", () => {
     expect(() => loadConfig({ ...base, SYNC_RATE_PER_SEC: "0" })).toThrow(/SYNC_RATE_PER_SEC/);
     expect(() => loadConfig({ ...base, SYNC_RATE_BURST: "x" })).toThrow(/SYNC_RATE_BURST/);
     expect(() => loadConfig({ ...base, SYNC_HEARTBEAT_MS: "0" })).toThrow(/SYNC_HEARTBEAT_MS/);
+    expect(() => loadConfig({ ...base, SYNC_DRAIN_BUDGET_MS: "-5" })).toThrow(
+      /SYNC_DRAIN_BUDGET_MS/,
+    );
   });
 
   it("requires the message limit to be at least the document limit", () => {
