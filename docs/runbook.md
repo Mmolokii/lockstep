@@ -57,9 +57,22 @@ Merging to `main` runs `deploy.yml`: expand-only migration check → staging →
 - **Sync:** redeploy the previous image with `flyctl deploy --image <previous>`.
 - **Migrations are never rolled back.** They're expand-only (`check-migrations`), so old code runs against the new schema.
 
-## Drain a sync instance · _not operational yet (M3: #38; M3.5: #53)_
+## Drain a sync instance · _implemented in the server (#38); deploy drill in M3.5 (#53)_
 
-SIGTERM triggers a drain: stop accepting connections, flush every room, close clients with **1012** (they reconnect elsewhere), and exit within the time budget.
+SIGTERM (or SIGINT) triggers a drain:
+
+1. Stop accepting connections. An upgrade request already in flight gets `503`.
+2. Close every client with **1012** `server restarting`. Clients reconnect at once, with jitter, and the handshake resyncs them.
+3. Destroy any socket that hasn't closed by `SYNC_DRAIN_BUDGET_MS` (default 4,000 ms). That's a client that has stopped reading.
+4. Exit 0.
+
+The log shows `{"msg":"draining","signal":…,"budgetMs":…}`, then `{"msg":"drained","clients":N,"terminated":N,"durationMs":N}`. A non-zero `terminated` means some clients didn't take their close frame in time.
+
+**Set the platform's kill timeout above the budget** (Fly: `kill_timeout`, #53), or the platform kills the process mid-drain. Clients then see 1006 instead of 1012, and the reconnect still works, but with backoff instead of at once.
+
+From M4, the drain also flushes every room to Postgres before closing (#64).
+
+Measured on Apple M4, localhost, two clients: SIGTERM to exit in 3.3–4.4 ms over 5 runs; the drain itself ~1 ms.
 
 ## Restore the database · _not operational yet (M8)_
 

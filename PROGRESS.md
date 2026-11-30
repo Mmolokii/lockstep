@@ -76,6 +76,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#133** (closes #131): CI's deep run found that Yjs 13.6.33 can leave out-of-order updates pending forever. A test pins the counterexample, the Yjs convergence property now checks delivery followed by a state-vector exchange, and [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md) records the rule
 - **#132**: cross-tab repair. A tab whose updates are still pending 500 ms after applying one asks for a repair with `hello`, retrying with a doubling delay up to 30 s. Tabs in sync send nothing extra
 - **#37**: server heartbeats. WebSocket protocol pings every `SYNC_HEARTBEAT_MS` (30 s); a socket that misses one is destroyed, so a half-open connection is reaped within two intervals
+- **#38**: graceful drain on SIGTERM. The server stops accepting, closes clients with 1012, destroys stragglers at `SYNC_DRAIN_BUDGET_MS` (4 s), and exits 0. Measured SIGTERM to exit: 3.3–4.4 ms with two clients (Apple M4, localhost)
 
 ## Known issues
 
