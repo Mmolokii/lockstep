@@ -1,8 +1,9 @@
-import { CloseCode } from "@lockstep/protocol";
+import { CloseCode, encodeAwarenessUpdate, parseAwarenessUpdate } from "@lockstep/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { roomIdFromPath, type SyncServer, startSyncServer } from "./server.ts";
 import { connectClient } from "./testing/client.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
+import { connectStalledClient } from "./testing/stalled-client.ts";
 import { createTokenVerifier } from "./tokens.ts";
 
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
@@ -101,5 +102,91 @@ describe("sync server", () => {
   it("fails to start on a port that's taken", async () => {
     server = await startSyncServer({ port: 0, verifier });
     await expect(startSyncServer({ port: server.port, verifier })).rejects.toThrow(/EADDRINUSE/);
+  });
+});
+
+/** Resolves once `condition` holds, checking every 5 ms; rejects after `timeoutMs`. */
+async function eventually(condition: () => boolean, what: string, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+describe("heartbeats (#37)", () => {
+  it("destroys a half-open socket within two intervals and drops it from the room", async () => {
+    const INTERVAL = 100;
+    const closes: { docId: string; code: number; reason: string }[] = [];
+    server = await startSyncServer({
+      port: 0,
+      verifier,
+      heartbeatMs: INTERVAL,
+      onConnectionClosed: (info) => closes.push(info),
+    });
+    const watcher = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await watcher.handshake;
+
+    // A peer that authenticates, shares presence, then never reads again: it can't answer pings.
+    const dead = await connectStalledClient(server.port, DOC, tokenFor(keys, DOC));
+    const joined = Date.now();
+    await eventually(() => server?.rooms.get(DOC).size === 2, "the half-open peer to join");
+
+    await eventually(
+      () => server?.socketCount() === 1,
+      "the half-open socket to be reaped",
+      5 * INTERVAL,
+    );
+    const elapsed = Date.now() - joined;
+    expect(elapsed).toBeLessThanOrEqual(2 * INTERVAL + 60); // two intervals, plus timer slack
+    expect(server.rooms.get(DOC).size).toBe(1);
+    expect(closes).toEqual([{ docId: DOC, code: 1006, reason: "no pong within heartbeat" }]);
+    expect(
+      await Promise.race([watcher.closed, new Promise((r) => setTimeout(() => r("open"), 0))]),
+    ).toBe("open");
+    dead.destroy();
+    watcher.close();
+  });
+
+  it("reaping a dead peer leaves a healthy client's presence in place", async () => {
+    server = await startSyncServer({ port: 0, verifier, heartbeatMs: 50 });
+    const watcher = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await watcher.handshake;
+    watcher.send({
+      type: "awareness",
+      update: encodeAwarenessUpdate([{ clientID: 77, clock: 1, state: '{"user":"w"}' }]),
+    });
+    const dead = await connectStalledClient(server.port, DOC, tokenFor(keys, DOC));
+    await eventually(() => server?.rooms.get(DOC).size === 2, "the stalled peer to join");
+    await eventually(() => server?.socketCount() === 1, "the stalled peer to be reaped");
+    const late = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await late.handshake;
+    const seen = late.received.flatMap((m) => {
+      if (m.type !== "awareness") return [];
+      const parsed = parseAwarenessUpdate(m.update);
+      return parsed.ok ? parsed.entries : [];
+    });
+    expect(seen).toEqual([{ clientID: 77, clock: 1, state: '{"user":"w"}' }]);
+    dead.destroy();
+    watcher.close();
+    late.close();
+  });
+
+  it("keeps a healthy client, which answers pings itself, across many intervals", async () => {
+    const closes: unknown[] = [];
+    server = await startSyncServer({
+      port: 0,
+      verifier,
+      heartbeatMs: 20,
+      onConnectionClosed: (info) => closes.push(info),
+    });
+    const client = connectClient({ port: server.port, docId: DOC, token: tokenFor(keys, DOC) });
+    await client.handshake;
+    await new Promise((r) => setTimeout(r, 300)); // fifteen intervals
+    expect(server.socketCount()).toBe(1);
+    expect(closes).toEqual([]);
+    client.doc.getText("content").insert(0, "still connected");
+    await client.waitUntilSynced();
+    client.close();
   });
 });

@@ -11,6 +11,7 @@ export interface SyncConfig {
   ratePerSecond: number;
   rateBurst: number;
   maxBufferedBytes: number;
+  heartbeatMs: number;
   publicKeys: Map<string, KeyObject>;
 }
 
@@ -40,6 +41,7 @@ export function loadConfig(env: Env): SyncConfig {
     ratePerSecond: integer(env, "SYNC_RATE_PER_SEC", DEFAULTS.ratePerSecond, 1),
     rateBurst: integer(env, "SYNC_RATE_BURST", DEFAULTS.rateBurst, 1),
     maxBufferedBytes: integer(env, "SYNC_MAX_BUFFERED_BYTES", DEFAULTS.maxBufferedBytes, 1),
+    heartbeatMs: integer(env, "SYNC_HEARTBEAT_MS", DEFAULTS.heartbeatMs, 1),
     publicKeys: parsePublicKeys(keys),
   };
   if (config.port > 65_535) throw new Error(`SYNC_PORT must be ≤ 65535, got ${config.port}`);

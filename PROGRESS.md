@@ -75,6 +75,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#36**: backpressure. A client that stops reading is closed with 1013 once its queue passes `SYNC_MAX_BUFFERED_BYTES`, and its socket is destroyed one second later. In the test it was cut off at 262,296 bytes queued against a 262,144-byte limit
 - **#133** (closes #131): CI's deep run found that Yjs 13.6.33 can leave out-of-order updates pending forever. A test pins the counterexample, the Yjs convergence property now checks delivery followed by a state-vector exchange, and [ADR 0016](docs/adr/0016-repair-out-of-order-delivery-with-state-vectors.md) records the rule
 - **#132**: cross-tab repair. A tab whose updates are still pending 500 ms after applying one asks for a repair with `hello`, retrying with a doubling delay up to 30 s. Tabs in sync send nothing extra
+- **#37**: server heartbeats. WebSocket protocol pings every `SYNC_HEARTBEAT_MS` (30 s); a socket that misses one is destroyed, so a half-open connection is reaped within two intervals
 
 ## Known issues
 
