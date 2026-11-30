@@ -102,9 +102,29 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const docOf = new WeakMap<WebSocket, string>();
   const rooms = new RoomRegistry(maxDocBytes);
 
-  // Health and metrics endpoints arrive with #39 and #41.
-  const http = createServer((_req, res) => {
-    res.writeHead(404).end();
+  // ADR 0012: liveness says the process answers; readiness says it should get
+  // new connections, which is false only while draining. Neither checks
+  // Postgres or Redis: they're shared, so failing on them would pull every
+  // instance out at once. /metrics arrives with #41.
+  const http = createServer((req, res) => {
+    const path = (req.url ?? "").split("?", 1)[0];
+    if (path !== "/healthz" && path !== "/readyz") {
+      res.writeHead(404).end();
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { allow: "GET, HEAD" }).end();
+      return;
+    }
+    const draining = drainPromise !== undefined;
+    const [status, body] =
+      path === "/healthz"
+        ? [200, { status: "ok" }]
+        : draining
+          ? [503, { ready: false, reason: "draining" }]
+          : [200, { ready: true }];
+    res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+    res.end(req.method === "HEAD" ? undefined : JSON.stringify(body));
   });
   // Twice the message limit, so frames up to that size reach the server's own
   // 4413 check (#35) instead of the library's 1009 (RFC 0001, Limits).
@@ -112,7 +132,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
 
   http.on("upgrade", (req, socket, head) => {
     if (drainPromise !== undefined) {
-      // Only reachable on a connection opened before the drain; new ones are refused.
+      // Draining: no new WebSockets. HTTP stays up so /readyz can say so (ADR 0012).
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
@@ -190,7 +210,6 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     drainPromise ??= new Promise<DrainResult>((resolve) => {
       const started = performance.now();
       clearInterval(heartbeat);
-      http.close(); // stop accepting new TCP connections
       const open = new Set(wss.clients);
       const clients = open.size;
       let terminated = 0;
@@ -198,6 +217,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       const done = () => {
         clearTimeout(deadline);
         wss.close();
+        // The listener stayed open so health checks could see "draining"; close it now.
+        http.close();
+        http.closeAllConnections();
         resolve({ clients, terminated, durationMs: Math.round(performance.now() - started) });
       };
       const deadline = setTimeout(() => {

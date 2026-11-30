@@ -61,7 +61,7 @@ Merging to `main` runs `deploy.yml`: expand-only migration check → staging →
 
 SIGTERM (or SIGINT) triggers a drain:
 
-1. Stop accepting connections. An upgrade request already in flight gets `503`.
+1. Stop accepting WebSockets: new upgrades get `503`. HTTP stays up, so `/readyz` answers `503 {"ready":false,"reason":"draining"}` and load balancers stop routing ([ADR 0012](adr/0012-readiness-ignores-shared-dependencies.md)). The listener closes when the drain finishes.
 2. Close every client with **1012** `server restarting`. Clients reconnect at once, with jitter, and the handshake resyncs them.
 3. Destroy any socket that hasn't closed by `SYNC_DRAIN_BUDGET_MS` (default 4,000 ms). That's a client that has stopped reading.
 4. Exit 0.

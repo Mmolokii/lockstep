@@ -11,7 +11,6 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | Number | For | Issue |
 |---|---|---|
 | 0011 | File-tree conflict rules (rename vs delete, concurrent moves) | #83 |
-| 0012 | Health endpoints: readiness ignores shared dependencies | #39 |
 
 0009 was planned for readiness (#39) but was taken by route bundle budgets (#117) before this list existed, so readiness moved to 0012 (#122).
 
@@ -29,6 +28,7 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0008](0008-update-log-persistence-with-snapshots.md) | Update-log persistence with snapshots | Proposed |
 | [0009](0009-route-bundle-budgets.md) | Budget what each route downloads | Accepted |
 | [0010](0010-hosting-fly-johannesburg.md) | Fly.io in Johannesburg; Vercel; Neon in Frankfurt | Accepted |
+| [0012](0012-readiness-ignores-shared-dependencies.md) | Readiness ignores shared dependencies; false only while draining | Accepted |
 | [0013](0013-one-websocket-per-room.md) | One WebSocket per room (protocol v1) | Accepted |
 | [0014](0014-ack-covers-durable-state.md) | `ack` only once the acknowledged state is durable | Accepted |
 | [0015](0015-room-tokens-jws-eddsa.md) | Room tokens: JWS compact, EdDSA, verified with `node:crypto` | Accepted (M3–M4; RFC 0003 may supersede) |
