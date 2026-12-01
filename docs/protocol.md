@@ -178,6 +178,20 @@ Stable, and never renumbered. Defined in `packages/protocol/src/close-codes.ts`.
 | **4426** | UnsupportedVersion | The server doesn't support the client's `protocolVersion` | **Don't reconnect; show "a new version is available, reload"** |
 | 4429 | RateLimited | Rate limit exceeded | Reconnect with longer backoff |
 
+### Reconnection (client, #43)
+
+`packages/sync-client` implements the table above in `closeAction` and `retryDelay`:
+
+- **Backoff is capped full jitter:** a uniform delay in [0, min(30 s, 500 ms · 2^*n*)), where *n* is the number of failed attempts since the last completed handshake. Spreading retries over the whole window is what keeps every client of a crashed server from reconnecting at the same moment.
+- **The count resets only when a handshake completes** (the first `ack`), not when a socket opens. A server that accepts and then drops connections still sees growing gaps.
+- **1012:** reconnect within 1 s (uniform jitter). The count doesn't grow, because a drain isn't a failure.
+- **4429:** 5 s plus the jittered backoff, so a rate-limited client never comes straight back.
+- **4401:** the token callback runs on every attempt, so "refresh, then reconnect" is a plain retry with backoff. M5 adds refreshing before expiry.
+- **Stop:** 1000, 1009, 4400, 4403, 4404, 4413 and 4426 end the session, until the app calls `connect()` again. So does a malformed frame from the server, which the client closes with 4400.
+- **Everything else** (1006, 1013, unknown codes, a failed token fetch) backs off.
+- **Browser network events:** on `offline` the client closes its socket (1000, "network offline"), cancels any retry, and waits. On `online` it reconnects at once with the count reset. `navigator.onLine === false` is reliable; `true` only means some network exists, so a dead connection on a live network is still found by close codes and heartbeats (#44).
+- The defaults are design choices, configurable per client, to be checked against the M7 load test's reconnect storm.
+
 ## Limits
 
 The defaults are design choices, to be checked by the M7 load test. Enforcement is #35 and #36.
