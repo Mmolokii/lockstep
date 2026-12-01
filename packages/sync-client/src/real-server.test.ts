@@ -26,6 +26,8 @@ function client(role: "editor" | "viewer" = "editor", doc = new Y.Doc()): SyncCl
     docId: DOC,
     doc,
     token: () => tokenFor(keys, DOC, role),
+    // Short windows so reconnects happen within a test's timeout.
+    reconnect: { baseMs: 50, capMs: 200, restartJitterMs: 50 },
   });
   clients.push(c);
   return c;
@@ -98,7 +100,7 @@ describe("against the real sync server", () => {
     expect(v.state).toMatchObject({ status: "syncing", pending: 1 });
   });
 
-  it("goes offline when the server drains, and resyncs offline edits on connect", async () => {
+  it("reconnects on its own after a drain and a restart, and resyncs offline edits", async () => {
     server = await startSyncServer({ port: 0, verifier });
     const doc = new Y.Doc();
     const a = client("editor", doc);
@@ -112,8 +114,9 @@ describe("against the real sync server", () => {
 
     doc.getText("t").insert(0, "typed offline");
     expect(a.state.pending).toBe(1);
+    // While the server is down, attempts fail and back off.
+    await until(a, (s) => (s.retry?.attempt ?? 0) >= 2);
     server = await startSyncServer({ port, verifier });
-    a.connect();
     await until(a, synced);
 
     const late = new Y.Doc();

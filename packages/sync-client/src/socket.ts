@@ -32,3 +32,40 @@ export const webSocketFactory: SocketFactory = (url, handlers) => {
     close: (code, reason) => ws.close(code, reason),
   };
 };
+
+/** Whether the device has a network, and changes to it: the browser's `online`/`offline` events. */
+export interface Network {
+  online(): boolean;
+  /** Calls `onChange` on every change. Returns the unsubscribe function. */
+  subscribe(onChange: (online: boolean) => void): () => void;
+}
+
+interface BrowserGlobals {
+  navigator?: { onLine?: boolean };
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+/**
+ * `navigator.onLine` and the window's `online`/`offline` events. Where there
+ * are none (Node), the network always reads as online. `false` is reliable
+ * (no network at all); `true` only means a network exists, which is why a
+ * dead connection is still found by close codes and heartbeats (#44).
+ */
+export const browserNetwork: Network = {
+  online: () => (globalThis as BrowserGlobals).navigator?.onLine ?? true,
+  subscribe(onChange) {
+    const g = globalThis as BrowserGlobals;
+    const add = g.addEventListener;
+    const remove = g.removeEventListener;
+    if (add === undefined || remove === undefined) return () => undefined;
+    const online = () => onChange(true);
+    const offline = () => onChange(false);
+    add.call(g, "online", online);
+    add.call(g, "offline", offline);
+    return () => {
+      remove.call(g, "online", online);
+      remove.call(g, "offline", offline);
+    };
+  },
+};

@@ -7,7 +7,20 @@ import {
   Role,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
-import { type Socket, type SocketFactory, webSocketFactory } from "./socket.ts";
+import {
+  type CloseAction,
+  closeAction,
+  DEFAULT_RECONNECT,
+  type ReconnectOptions,
+  retryDelay,
+} from "./reconnect.ts";
+import {
+  browserNetwork,
+  type Network,
+  type Socket,
+  type SocketFactory,
+  webSocketFactory,
+} from "./socket.ts";
 
 /**
  * - `connecting`: opening the socket or authenticating.
@@ -15,6 +28,7 @@ import { type Socket, type SocketFactory, webSocketFactory } from "./socket.ts";
  *   server hasn't acknowledged every local update.
  * - `synced`: the server has acknowledged every local update (ADR 0017).
  * - `offline`: no connection. Edits keep applying locally and count as pending.
+ *   `retry` says when the next attempt is, if one is scheduled (#43).
  * - `error`: the server closed with a code that says not to reconnect.
  */
 export type Status = "connecting" | "syncing" | "synced" | "offline" | "error";
@@ -39,6 +53,10 @@ export interface SyncState {
   readonly lastClose: { readonly code: number; readonly reason: string } | undefined;
   /** The latest `doc-meta`: document size against its limit. */
   readonly docMeta: { readonly docBytes: number; readonly maxDocBytes: number } | undefined;
+  /** The next reconnect: failed attempts so far, and when (`Date.now()` time). */
+  readonly retry: { readonly attempt: number; readonly at: number } | undefined;
+  /** False while the browser reports no network; the client waits for it to come back. */
+  readonly networkOnline: boolean;
 }
 
 export interface SyncClientOptions {
@@ -53,6 +71,12 @@ export interface SyncClientOptions {
   traceId?: () => string;
   /** Minimum gap between delete fences (ADR 0017). Default 200 ms. */
   fenceIntervalMs?: number;
+  /** Backoff tuning (#43). */
+  reconnect?: Partial<ReconnectOptions>;
+  /** Jitter source, in [0, 1). Default `Math.random`. */
+  random?: () => number;
+  /** Default: the browser's `navigator.onLine` and `online`/`offline` events. */
+  network?: Network;
 }
 
 export const DEFAULT_FENCE_INTERVAL_MS = 200;
@@ -140,8 +164,10 @@ function hasDeletes(update: Uint8Array): boolean {
  * Keeps one Y.Doc in sync with one room on the sync server, and reports a
  * status that's never more optimistic than the server's acknowledgements.
  *
- * Reconnection (#43), heartbeats (#44) and demo hooks (#45) build on this;
- * here a lost connection just leaves the client `offline` until `connect()`.
+ * After `connect()` it stays connected until `disconnect()`: it reconnects by
+ * the close-code table with capped full-jitter backoff, and follows the
+ * browser's online/offline events (#43). Heartbeats (#44) and demo hooks
+ * (#45) build on this.
  */
 export class SyncClient {
   private readonly options: SyncClientOptions;
@@ -157,6 +183,16 @@ export class SyncClient {
   private docMeta: SyncState["docMeta"];
   private snapshot: SyncState;
   private destroyed = false;
+  private readonly reconnectOptions: ReconnectOptions;
+  private readonly random: () => number;
+  private readonly network: Network;
+  private readonly unsubscribeNetwork: () => void;
+  /** True from `connect()` until `disconnect()` or a close that says stop. */
+  private wanted = false;
+  /** Failed attempts since the last completed handshake. */
+  private attempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private retry: SyncState["retry"];
 
   constructor(options: SyncClientOptions) {
     this.options = options;
@@ -169,6 +205,10 @@ export class SyncClient {
       this.pendingUpdates.push({ to: initial, deletes: false, phase: "unsent", seq: 0 });
     }
     options.doc.on("update", this.onLocalUpdate);
+    this.reconnectOptions = { ...DEFAULT_RECONNECT, ...options.reconnect };
+    this.random = options.random ?? Math.random;
+    this.network = options.network ?? browserNetwork;
+    this.unsubscribeNetwork = this.network.subscribe(this.onNetwork);
     this.snapshot = this.compute();
   }
 
@@ -182,10 +222,26 @@ export class SyncClient {
     return () => this.listeners.delete(listener);
   }
 
-  /** Opens a connection unless one is open or opening. Clears an earlier error. */
+  /**
+   * Connects, and keeps reconnecting until `disconnect()` or a close that
+   * says stop. Clears an earlier error. A scheduled retry happens now; with
+   * no network, the client waits for the `online` event.
+   */
   connect(): void {
     if (this.destroyed) throw new Error("SyncClient is destroyed");
+    this.wanted = true;
+    this.errorKind = undefined;
     if (this.conn !== undefined) return;
+    this.attempt = 0;
+    this.cancelRetry();
+    if (!this.network.online()) {
+      this.emit();
+      return;
+    }
+    this.start();
+  }
+
+  private start(): void {
     const conn: Connection = {
       socket: undefined,
       stage: "token",
@@ -203,12 +259,15 @@ export class SyncClient {
     void this.open(conn);
   }
 
-  /** Closes the connection with 1000. Local edits keep counting as pending. */
+  /** Closes the connection with 1000 and stops reconnecting. Local edits keep counting as pending. */
   disconnect(): void {
+    this.wanted = false;
+    this.cancelRetry();
     const conn = this.conn;
-    if (conn === undefined) return;
-    conn.socket?.close(CloseCode.Normal, "client disconnect");
-    this.detach(conn);
+    if (conn !== undefined) {
+      conn.socket?.close(CloseCode.Normal, "client disconnect");
+      this.detach(conn);
+    }
     this.emit();
   }
 
@@ -216,6 +275,7 @@ export class SyncClient {
   destroy(): void {
     this.disconnect();
     this.options.doc.off("update", this.onLocalUpdate);
+    this.unsubscribeNetwork();
     this.listeners.clear();
     this.destroyed = true;
   }
@@ -227,6 +287,7 @@ export class SyncClient {
     } catch {
       if (this.conn !== conn) return;
       this.detach(conn);
+      this.scheduleRetry("backoff");
       this.emit();
       return;
     }
@@ -249,6 +310,9 @@ export class SyncClient {
         this.lastClose = { code, reason };
         this.errorKind = errorForClose(code);
         this.detach(conn);
+        const action = closeAction(code);
+        if (action === "stop") this.wanted = false;
+        else this.scheduleRetry(action);
         this.emit();
       },
     });
@@ -337,6 +401,7 @@ export class SyncClient {
       // The first ack follows the step 2 (the server sends none before it), so
       // it covers everything the step 2 carried.
       conn.stage = "open";
+      this.attempt = 0;
       this.settle((p) => p.phase === "step2" && covers(ack, p.to));
       this.flushUnsent(conn);
     } else if (conn.fence?.stage === "pong") {
@@ -423,6 +488,7 @@ export class SyncClient {
     conn.socket?.close(CloseCode.MalformedMessage, reason);
     this.lastClose = { code: CloseCode.MalformedMessage, reason };
     this.errorKind = "protocol";
+    this.wanted = false;
     this.detach(conn);
     this.emit();
   }
@@ -436,6 +502,51 @@ export class SyncClient {
     }
     if (this.conn === conn) this.conn = undefined;
   }
+
+  /** Schedules the next attempt by the close-code table's action, unless there's no network. */
+  private scheduleRetry(action: Exclude<CloseAction, "stop">): void {
+    if (!this.wanted || this.destroyed || this.retryTimer !== undefined) return;
+    if (!this.network.online()) return; // the online event reconnects
+    const delay = retryDelay(action, this.attempt, this.random, this.reconnectOptions);
+    // A drain isn't a failure: the next instance is expected to take us.
+    if (action !== "restart") this.attempt++;
+    this.retry = { attempt: this.attempt, at: Date.now() + delay };
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.retry = undefined;
+      if (this.wanted && this.conn === undefined) this.start();
+      else this.emit();
+    }, delay);
+  }
+
+  private cancelRetry(): void {
+    if (this.retryTimer !== undefined) clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.retry = undefined;
+  }
+
+  /**
+   * `offline`: drop the connection (it may be half-open) and wait.
+   * `online`: reconnect at once, with the backoff reset.
+   */
+  private onNetwork = (online: boolean): void => {
+    if (this.destroyed) return;
+    if (!online) {
+      this.cancelRetry();
+      const conn = this.conn;
+      if (conn !== undefined) {
+        conn.socket?.close(CloseCode.Normal, "network offline");
+        this.lastClose = { code: CloseCode.Normal, reason: "network offline" };
+        this.detach(conn);
+      }
+    } else if (this.wanted && this.conn === undefined) {
+      this.cancelRetry();
+      this.attempt = 0;
+      this.start();
+      return;
+    }
+    this.emit();
+  };
 
   private compute(): SyncState {
     const conn = this.conn;
@@ -452,6 +563,8 @@ export class SyncClient {
       error: conn === undefined ? this.errorKind : undefined,
       lastClose: this.lastClose,
       docMeta: this.docMeta,
+      retry: this.retry,
+      networkOnline: this.network.online(),
     };
   }
 
@@ -464,7 +577,9 @@ export class SyncClient {
       next.role === prev.role &&
       next.error === prev.error &&
       next.lastClose === prev.lastClose &&
-      next.docMeta === prev.docMeta
+      next.docMeta === prev.docMeta &&
+      next.retry === prev.retry &&
+      next.networkOnline === prev.networkOnline
     )
       return;
     this.snapshot = next;
