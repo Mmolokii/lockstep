@@ -16,6 +16,8 @@ export interface SyncConfig {
   drainBudgetMs: number;
   publicKeys: Map<string, KeyObject>;
   logLevel: LogLevel;
+  metricsPort: number;
+  metricsHost: string;
 }
 
 type Env = Record<string, string | undefined>;
@@ -55,8 +57,15 @@ export function loadConfig(env: Env): SyncConfig {
     drainBudgetMs: integer(env, "SYNC_DRAIN_BUDGET_MS", DEFAULTS.drainBudgetMs, 1),
     publicKeys: parsePublicKeys(keys),
     logLevel: logLevel(env),
+    metricsPort: integer(env, "SYNC_METRICS_PORT", 9464, 0),
+    metricsHost: env.SYNC_METRICS_HOST || "127.0.0.1",
   };
-  if (config.port > 65_535) throw new Error(`SYNC_PORT must be ≤ 65535, got ${config.port}`);
+  for (const [name, port] of [
+    ["SYNC_PORT", config.port],
+    ["SYNC_METRICS_PORT", config.metricsPort],
+  ] as const) {
+    if (port > 65_535) throw new Error(`${name} must be ≤ 65535, got ${port}`);
+  }
   // RFC 0001: any legal document must fit in one step 2.
   if (config.maxMessageBytes < config.maxDocBytes) {
     throw new Error("SYNC_MAX_MESSAGE_BYTES must be at least SYNC_MAX_DOC_BYTES");

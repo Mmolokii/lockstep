@@ -11,7 +11,7 @@ const server = await startSyncServer({
   logger: log,
 });
 // Scripts and tests wait for this line.
-log.info("listening", { port: server.port });
+log.info("listening", { port: server.port, metricsPort: server.metricsPort });
 
 // A deploy sends SIGTERM: drain, then exit before the platform's kill timeout (#38).
 const stop = async (signal: NodeJS.Signals) => {

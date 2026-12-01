@@ -19,6 +19,9 @@ describe("loadConfig", () => {
       maxBufferedBytes: 8 * 1024 * 1024,
       heartbeatMs: 30_000,
       drainBudgetMs: 4_000,
+      logLevel: "info",
+      metricsPort: 9464,
+      metricsHost: "127.0.0.1",
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
   });
@@ -36,6 +39,9 @@ describe("loadConfig", () => {
       SYNC_MAX_BUFFERED_BYTES: "4096",
       SYNC_HEARTBEAT_MS: "500",
       SYNC_DRAIN_BUDGET_MS: "250",
+      LOG_LEVEL: "debug",
+      SYNC_METRICS_PORT: "0",
+      SYNC_METRICS_HOST: "0.0.0.0",
     });
     expect(config).toMatchObject({
       port: 0,
@@ -48,6 +54,9 @@ describe("loadConfig", () => {
       maxBufferedBytes: 4096,
       heartbeatMs: 500,
       drainBudgetMs: 250,
+      logLevel: "debug",
+      metricsPort: 0,
+      metricsHost: "0.0.0.0",
     });
   });
 
@@ -61,7 +70,11 @@ describe("loadConfig", () => {
       expect(() => loadConfig({ ...base, SYNC_MAX_DOC_BYTES: bad })).toThrow(/SYNC_MAX_DOC_BYTES/);
     }
     expect(() => loadConfig({ ...base, SYNC_AUTH_TIMEOUT_MS: "0" })).toThrow(/≥ 1/);
-    expect(() => loadConfig({ ...base, SYNC_PORT: "65536" })).toThrow(/≤ 65535/);
+    expect(() => loadConfig({ ...base, SYNC_PORT: "65536" })).toThrow(/SYNC_PORT must be ≤ 65535/);
+    expect(() => loadConfig({ ...base, SYNC_METRICS_PORT: "65536" })).toThrow(
+      /SYNC_METRICS_PORT must be ≤ 65535/,
+    );
+    expect(() => loadConfig({ ...base, LOG_LEVEL: "trace" })).toThrow(/LOG_LEVEL must be one of/);
     expect(() => loadConfig({ ...base, SYNC_RATE_PER_SEC: "0" })).toThrow(/SYNC_RATE_PER_SEC/);
     expect(() => loadConfig({ ...base, SYNC_RATE_BURST: "x" })).toThrow(/SYNC_RATE_BURST/);
     expect(() => loadConfig({ ...base, SYNC_HEARTBEAT_MS: "0" })).toThrow(/SYNC_HEARTBEAT_MS/);

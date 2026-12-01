@@ -319,7 +319,12 @@ describe("sync server walking skeleton", () => {
   /** Starts `node <entry>` on port 0 and returns the port from its "listening" line. */
   async function spawnServer(entry: string): Promise<number> {
     child = spawn(process.execPath, [entry], {
-      env: { PATH: process.env.PATH, SYNC_PORT: "0", ROOM_TOKEN_PUBLIC_KEYS: keys.env },
+      env: {
+        PATH: process.env.PATH,
+        SYNC_PORT: "0",
+        SYNC_METRICS_PORT: "0",
+        ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+      },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const lines = createInterface({ input: child.stdout as NodeJS.ReadableStream });
@@ -345,6 +350,7 @@ describe("sync server walking skeleton", () => {
         env: {
           PATH: process.env.PATH,
           SYNC_PORT: "0",
+          SYNC_METRICS_PORT: "0",
           ROOM_TOKEN_PUBLIC_KEYS: keys.env,
           ...extraEnv,
         },
