@@ -830,6 +830,10 @@ describe("reconnection (#43)", () => {
     h.socket().serverClose(code);
     expect(h.client.state.retry).toBeUndefined();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // Not even when the network comes back.
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
     expect(h.sockets).toHaveLength(1);
   });
 
@@ -838,6 +842,9 @@ describe("reconnection (#43)", () => {
     await handshake(h);
     h.socket().deliverRaw("text");
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
     expect(h.sockets).toHaveLength(1);
   });
 
@@ -848,6 +855,9 @@ describe("reconnection (#43)", () => {
     h.client.disconnect();
     expect(h.client.state).toMatchObject({ status: "offline", retry: undefined });
     await vi.advanceTimersByTimeAsync(60_000);
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
     expect(h.sockets).toHaveLength(1);
   });
 
