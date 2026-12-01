@@ -71,6 +71,10 @@ export interface SyncClientOptions {
   traceId?: () => string;
   /** Minimum gap between delete fences (ADR 0017). Default 200 ms. */
   fenceIntervalMs?: number;
+  /** How often to ping once authenticated (#44). Default 20 s. */
+  heartbeatIntervalMs?: number;
+  /** How long to wait for the matching pong before calling the connection dead. Default 10 s. */
+  heartbeatTimeoutMs?: number;
   /** Backoff tuning (#43). */
   reconnect?: Partial<ReconnectOptions>;
   /** Jitter source, in [0, 1). Default `Math.random`. */
@@ -80,6 +84,8 @@ export interface SyncClientOptions {
 }
 
 export const DEFAULT_FENCE_INTERVAL_MS = 200;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000;
+export const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
 
 /** Zero structs and an empty delete set: what a viewer sends as its step 2, and the fence's ack trigger. */
 const EMPTY_UPDATE = new Uint8Array([0, 0]);
@@ -147,6 +153,9 @@ interface Connection {
   fencedSeq: number;
   fenceTimer: ReturnType<typeof setTimeout> | undefined;
   lastFenceAt: number;
+  heartbeat: ReturnType<typeof setInterval> | undefined;
+  /** The heartbeat ping waiting for its pong, and the deadline for it. */
+  awaiting: { nonce: number; deadline: ReturnType<typeof setTimeout> } | undefined;
 }
 
 function covers(ack: Map<number, number>, to: Map<number, number>): boolean {
@@ -166,13 +175,15 @@ function hasDeletes(update: Uint8Array): boolean {
  *
  * After `connect()` it stays connected until `disconnect()`: it reconnects by
  * the close-code table with capped full-jitter backoff, and follows the
- * browser's online/offline events (#43). Heartbeats (#44) and demo hooks
- * (#45) build on this.
+ * browser's online/offline events (#43). Once authenticated it pings every
+ * 20 s, and a pong missing for 10 s counts as a dead connection (#44).
  */
 export class SyncClient {
   private readonly options: SyncClientOptions;
   private readonly socketFactory: SocketFactory;
   private readonly fenceIntervalMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly heartbeatTimeoutMs: number;
   private readonly pendingUpdates: Pending[] = [];
   private readonly listeners = new Set<(state: SyncState) => void>();
   private conn: Connection | undefined;
@@ -198,6 +209,8 @@ export class SyncClient {
     this.options = options;
     this.socketFactory = options.socket ?? webSocketFactory;
     this.fenceIntervalMs = options.fenceIntervalMs ?? DEFAULT_FENCE_INTERVAL_MS;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
     // Content already in the doc (from IndexedDB, say) is pending until the
     // first handshake's ack: the server may never have seen it.
     const initial = Y.decodeStateVector(Y.encodeStateVector(options.doc));
@@ -252,6 +265,8 @@ export class SyncClient {
       fencedSeq: 0,
       fenceTimer: undefined,
       lastFenceAt: Number.NEGATIVE_INFINITY,
+      heartbeat: undefined,
+      awaiting: undefined,
     };
     this.conn = conn;
     this.errorKind = undefined;
@@ -331,6 +346,8 @@ export class SyncClient {
         conn.stage = "handshaking";
         conn.role = message.role === Role.Editor ? "editor" : "viewer";
         this.role = conn.role;
+        // Pings are allowed only after auth-ok: before it, the server closes 4401.
+        conn.heartbeat = setInterval(() => this.beat(conn), this.heartbeatIntervalMs);
         this.send(conn, {
           type: "sync-step1",
           stateVector: Y.encodeStateVector(this.options.doc),
@@ -415,6 +432,10 @@ export class SyncClient {
   }
 
   private onPong(conn: Connection, nonce: number): void {
+    if (conn.awaiting?.nonce === nonce) {
+      clearTimeout(conn.awaiting.deadline);
+      conn.awaiting = undefined;
+    }
     const fence = conn.fence;
     if (fence === undefined || fence.stage !== "ping" || fence.nonce !== nonce) return;
     fence.stage = "pong";
@@ -467,9 +488,9 @@ export class SyncClient {
       conn.fenceTimer = undefined;
       if (this.conn !== conn) return;
       conn.lastFenceAt = Date.now();
-      this.nonce = (this.nonce + 1) % 0x1_0000_0000;
-      conn.fence = { nonce: this.nonce, coversSeq: conn.sent, stage: "ping" };
-      this.send(conn, { type: "ping", nonce: this.nonce });
+      const nonce = this.nextNonce();
+      conn.fence = { nonce, coversSeq: conn.sent, stage: "ping" };
+      this.send(conn, { type: "ping", nonce });
     }, delay);
   }
 
@@ -494,8 +515,42 @@ export class SyncClient {
   }
 
   /** Forgets the connection. Whatever it had sent but not had acknowledged goes back to unsent. */
+  /** One heartbeat: a ping, and a deadline for its pong. */
+  private beat(conn: Connection): void {
+    if (conn.awaiting !== undefined) return; // a timeout longer than the interval
+    const nonce = this.nextNonce();
+    conn.awaiting = {
+      nonce,
+      deadline: setTimeout(() => this.dead(conn), this.heartbeatTimeoutMs),
+    };
+    this.send(conn, { type: "ping", nonce });
+  }
+
+  /**
+   * No pong in time: the connection is dead, most likely half-open (the
+   * network went away without either side seeing a close). A close
+   * handshake can't complete on a half-open connection, so the client
+   * doesn't wait for one: it forgets the socket and reconnects now.
+   */
+  private dead(conn: Connection): void {
+    if (this.conn !== conn) return;
+    conn.socket?.close(CloseCode.Normal, "heartbeat timeout");
+    this.lastClose = { code: 1006, reason: "heartbeat timeout" };
+    this.detach(conn);
+    this.scheduleRetry("backoff");
+    this.emit();
+  }
+
+  /** Ping nonces for heartbeats and fences come from one counter, so a pong is never mistaken for the other's. */
+  private nextNonce(): number {
+    this.nonce = (this.nonce + 1) % 0x1_0000_0000;
+    return this.nonce;
+  }
+
   private detach(conn: Connection): void {
     if (conn.fenceTimer !== undefined) clearTimeout(conn.fenceTimer);
+    if (conn.heartbeat !== undefined) clearInterval(conn.heartbeat);
+    if (conn.awaiting !== undefined) clearTimeout(conn.awaiting.deadline);
     for (const p of this.pendingUpdates) {
       p.phase = "unsent";
       p.seq = 0;

@@ -1,3 +1,4 @@
+import { connect, createServer, type Socket as NetSocket } from "node:net";
 import { createTokenVerifier, type SyncServer, startSyncServer } from "@lockstep/sync";
 import { generateKeyPair, tokenFor } from "@lockstep/sync/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -13,8 +14,10 @@ const verifier = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]));
 
 let server: SyncServer | undefined;
 const clients: SyncClient[] = [];
+const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const c of clients.splice(0)) c.destroy();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
   await server?.close();
   server = undefined;
 });
@@ -138,5 +141,85 @@ describe("against the real sync server", () => {
     c.connect();
     await until(c, (s) => s.status === "error");
     expect(c.state).toMatchObject({ error: "access-removed", lastClose: { code: 4403 } });
+  });
+});
+
+/**
+ * A TCP proxy to the sync server. `freeze()` stops every open connection
+ * passing data either way without closing anything: from both ends it looks
+ * like a half-open connection, as when a laptop sleeps or a NAT drops state.
+ * Connections made after the freeze pass normally.
+ */
+async function freezableProxy(targetPort: number): Promise<{ port: number; freeze(): void }> {
+  const pairs: [NetSocket, NetSocket][] = [];
+  const all = new Set<NetSocket>();
+  const proxy = createServer((down) => {
+    const up = connect(targetPort, "127.0.0.1");
+    const kill = () => {
+      down.destroy();
+      up.destroy();
+    };
+    down.on("error", kill);
+    up.on("error", kill);
+    down.pipe(up);
+    up.pipe(down);
+    pairs.push([down, up]);
+    all.add(down);
+    all.add(up);
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const address = proxy.address();
+  if (address === null || typeof address === "string") throw new Error("no proxy port");
+  cleanups.push(
+    () =>
+      new Promise<void>((resolve) => {
+        for (const socket of all) socket.destroy();
+        proxy.close(() => resolve());
+      }),
+  );
+  return {
+    port: address.port,
+    freeze() {
+      for (const [down, up] of pairs.splice(0)) {
+        down.unpipe(up);
+        up.unpipe(down);
+        down.pause();
+        up.pause();
+      }
+    },
+  };
+}
+
+describe("heartbeat against the real sync server (#44)", () => {
+  it("finds a half-open connection, reconnects, and keeps syncing", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const proxy = await freezableProxy(server.port);
+    const doc = new Y.Doc();
+    const a = new SyncClient({
+      url: `ws://127.0.0.1:${proxy.port}`,
+      docId: DOC,
+      doc,
+      token: () => tokenFor(keys, DOC),
+      heartbeatIntervalMs: 100,
+      heartbeatTimeoutMs: 100,
+      reconnect: { baseMs: 50, capMs: 200 },
+    });
+    clients.push(a);
+    a.connect();
+    await until(a, synced);
+    // Several heartbeats answered by the real server: still the first connection.
+    await new Promise((r) => setTimeout(r, 450));
+    expect(a.state).toMatchObject({ status: "synced", lastClose: undefined });
+
+    proxy.freeze();
+    doc.getText("t").insert(0, "typed into a dead connection");
+    await until(a, (s) => s.lastClose?.reason === "heartbeat timeout");
+    await until(a, synced);
+
+    const late = new Y.Doc();
+    const b = client("editor", late);
+    b.connect();
+    await until(b, synced);
+    expect(late.getText("t").toString()).toBe("typed into a dead connection");
   });
 });

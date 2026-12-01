@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   DEFAULT_FENCE_INTERVAL_MS,
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  DEFAULT_HEARTBEAT_TIMEOUT_MS,
   errorForClose,
   SyncClient,
   type SyncClientOptions,
@@ -989,5 +991,130 @@ describe("browserNetwork", () => {
     off();
     target.dispatchEvent(new Event("online"));
     expect(seen).toEqual([true, false]);
+  });
+});
+
+describe("heartbeat (#44)", () => {
+  const INTERVAL = DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const TIMEOUT = DEFAULT_HEARTBEAT_TIMEOUT_MS;
+
+  it("sends no ping before auth-ok, which the server would close with 4401", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    h.socket().open();
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    expect(h.socket().of("ping")).toHaveLength(0);
+  });
+
+  it("pings every 20 s once authenticated, and stays connected while pongs come back", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    for (let i = 1; i <= 4; i++) {
+      await vi.advanceTimersByTimeAsync(INTERVAL - 1);
+      expect(s.of("ping")).toHaveLength(i - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(s.of("ping")).toHaveLength(i);
+      s.deliver({ type: "pong", nonce: s.of("ping")[i - 1]?.nonce ?? -1 });
+    }
+    const nonces = s.of("ping").map((p) => p.nonce);
+    expect(new Set(nonces).size).toBe(4);
+    expect(s.closed).toBeUndefined();
+    expect(h.client.state.status).toBe("synced");
+  });
+
+  it("calls the connection dead 10 s after an unanswered ping, and reconnects without waiting for a close", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.doc.getText("t").insert(0, "x");
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    const ping = s.of("ping")[0];
+    // A pong for something else doesn't count.
+    s.deliver({ type: "pong", nonce: (ping?.nonce ?? 0) + 1000 });
+    await vi.advanceTimersByTimeAsync(TIMEOUT - 1);
+    expect(s.closed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.closed).toEqual({ code: 1000, reason: "heartbeat timeout" });
+    expect(h.client.state).toMatchObject({
+      status: "offline",
+      pending: 1,
+      lastClose: { code: 1006, reason: "heartbeat timeout" },
+      retry: { attempt: 1 },
+    });
+    // The half-open socket's close event may never come; the client doesn't wait for it.
+    await vi.advanceTimersByTimeAsync(499);
+    expect(h.sockets).toHaveLength(2);
+    // A late close or pong from the dead socket changes nothing.
+    s.deliver({ type: "pong", nonce: ping?.nonce ?? -1 });
+    s.serverClose(CloseCode.Forbidden);
+    expect(h.client.state.status).toBe("connecting");
+
+    await handshake(h);
+    expect(h.server.getText("t").toString()).toBe("x");
+    expect(h.client.state.status).toBe("synced");
+  });
+
+  it("keeps heartbeat and fence pongs apart", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.doc.getText("t").insert(0, "abc");
+    h.ack();
+    await vi.advanceTimersByTimeAsync(INTERVAL - 1);
+    h.doc.getText("t").delete(0, 1);
+    await vi.advanceTimersByTimeAsync(1);
+    const [fence, beat] = s.of("ping");
+    expect(fence?.nonce).not.toBe(beat?.nonce);
+
+    // The heartbeat's pong doesn't complete the fence...
+    s.deliver({ type: "pong", nonce: beat?.nonce ?? -1 });
+    h.ack();
+    expect(h.client.state.pending).toBe(1);
+    // ...and the fence's pong doesn't answer the next heartbeat.
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    s.deliver({ type: "pong", nonce: fence?.nonce ?? -1 });
+    h.ack();
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+    await vi.advanceTimersByTimeAsync(TIMEOUT);
+    expect(s.closed?.reason).toBe("heartbeat timeout");
+  });
+
+  it("stops on disconnect and when the network goes offline", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    s.deliver({ type: "pong", nonce: s.of("ping")[0]?.nonce ?? -1 });
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    // A ping in flight when the client disconnects: its deadline must go too.
+    expect(s.of("ping")).toHaveLength(2);
+    h.client.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    expect(s.of("ping")).toHaveLength(2);
+    expect(h.client.state.lastClose).toBeUndefined();
+
+    h.client.connect();
+    const s2 = await handshake(h);
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    h.network.set(false);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(INTERVAL * 3);
+    expect(s2.of("ping")).toHaveLength(1);
+    expect(h.client.state).toMatchObject({
+      lastClose: { reason: "network offline" },
+      retry: undefined,
+    });
+  });
+
+  it("takes custom timings, and never has two heartbeats in flight", async () => {
+    const h = setup({ heartbeatIntervalMs: 100, heartbeatTimeoutMs: 250 });
+    const s = await handshake(h);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(s.of("ping")).toHaveLength(1);
+    // The beats at 200 and 300 ms are skipped: the first ping's deadline is 350 ms.
+    await vi.advanceTimersByTimeAsync(249);
+    expect(s.of("ping")).toHaveLength(1);
+    expect(s.closed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(s.closed?.reason).toBe("heartbeat timeout");
   });
 });

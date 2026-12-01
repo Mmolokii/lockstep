@@ -141,7 +141,11 @@ An `ack` with state vector *S* means two things:
 
 ## Heartbeats
 
-- **Client:** sends `ping` every 20 s. No matching `pong` within 10 s → the client closes and reconnects.
+- **Client:** sends `ping` every 20 s. No matching `pong` within 10 s → the client closes and reconnects. Implemented in `packages/sync-client` (#44):
+  - The heartbeat starts at `auth-ok`, because a `ping` before it is closed with 4401.
+  - On a timeout the client calls `close(1000, "heartbeat timeout")` but doesn't wait for the close event: a half-open connection can't complete the handshake, and a browser may not report it for minutes. It forgets the socket at once, records the close locally as 1006 "heartbeat timeout", and reconnects with backoff.
+  - Heartbeat and delete-fence pings ([ADR 0017](adr/0017-synced-covers-deletes-with-a-ping-fence.md)) take nonces from one counter, so neither pong is mistaken for the other. Only the matching nonce answers a heartbeat.
+  - So a dead connection is found within 30 s at most (one interval plus the timeout).
 - **Server:** sends WebSocket protocol pings every `SYNC_HEARTBEAT_MS` (default 30 s); browsers answer them without any app code. A socket that hasn't answered by the next ping is destroyed, not closed, because a half-open connection can't complete a close handshake. So a dead connection is reaped within two intervals, and its presence is removed (#37).
 
 ## Authorisation (checked on every message)
