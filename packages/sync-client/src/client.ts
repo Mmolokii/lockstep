@@ -1,0 +1,473 @@
+import {
+  CloseCode,
+  decode,
+  encode,
+  type Message,
+  PROTOCOL_VERSION,
+  Role,
+} from "@lockstep/protocol";
+import * as Y from "yjs";
+import { type Socket, type SocketFactory, webSocketFactory } from "./socket.ts";
+
+/**
+ * - `connecting`: opening the socket or authenticating.
+ * - `syncing`: authenticated, and either the handshake isn't done or the
+ *   server hasn't acknowledged every local update.
+ * - `synced`: the server has acknowledged every local update (ADR 0017).
+ * - `offline`: no connection. Edits keep applying locally and count as pending.
+ * - `error`: the server closed with a code that says not to reconnect.
+ */
+export type Status = "connecting" | "syncing" | "synced" | "offline" | "error";
+
+/** Why the client is in `error`, from the close-code table in docs/protocol.md. */
+export type ErrorKind =
+  | "protocol"
+  | "access-removed"
+  | "room-not-found"
+  | "too-large"
+  | "unsupported-version";
+
+export interface SyncState {
+  readonly status: Status;
+  /** Local updates the server hasn't acknowledged yet. */
+  readonly pending: number;
+  /** From `auth-ok`; undefined until the first one. */
+  readonly role: "viewer" | "editor" | undefined;
+  /** Set while `status` is `error`. */
+  readonly error: ErrorKind | undefined;
+  /** The most recent close, from either side. */
+  readonly lastClose: { readonly code: number; readonly reason: string } | undefined;
+  /** The latest `doc-meta`: document size against its limit. */
+  readonly docMeta: { readonly docBytes: number; readonly maxDocBytes: number } | undefined;
+}
+
+export interface SyncClientOptions {
+  /** The sync server's origin, such as `wss://sync.example.com`. The room path is added. */
+  url: string;
+  docId: string;
+  doc: Y.Doc;
+  /** Returns a room token. Called once per connection attempt; the token goes in the first message, never the URL. */
+  token: () => string | Promise<string>;
+  socket?: SocketFactory;
+  /** Correlates this connection's server logs. Defaults to a random UUID per connection. */
+  traceId?: () => string;
+  /** Minimum gap between delete fences (ADR 0017). Default 200 ms. */
+  fenceIntervalMs?: number;
+}
+
+export const DEFAULT_FENCE_INTERVAL_MS = 200;
+
+/** Zero structs and an empty delete set: what a viewer sends as its step 2, and the fence's ack trigger. */
+const EMPTY_UPDATE = new Uint8Array([0, 0]);
+
+/** Close codes that mean "don't reconnect" (docs/protocol.md), and what to tell the user. */
+export function errorForClose(code: number): ErrorKind | undefined {
+  switch (code) {
+    case CloseCode.MalformedMessage:
+      return "protocol";
+    case CloseCode.Forbidden:
+      return "access-removed";
+    case CloseCode.RoomNotFound:
+      return "room-not-found";
+    case CloseCode.TooLarge:
+    case CloseCode.MessageTooBig:
+      return "too-large";
+    case CloseCode.UnsupportedVersion:
+      return "unsupported-version";
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * One local update (a Y.Doc transaction that didn't come from the server)
+ * that the server hasn't acknowledged.
+ *
+ * - `unsent`: not on the wire yet (offline, handshaking, or a viewer's).
+ * - `step2`: inside the step 2 this connection sent. The first `ack` covers it.
+ * - `live`: sent as a `sync-update` frame, number `seq` on this connection.
+ */
+interface Pending {
+  /** The state vector the update reaches: client ID → clock after it. */
+  readonly to: Map<number, number>;
+  /** Whether it deletes anything. Deletes don't move the state vector, so they need a fence. */
+  readonly deletes: boolean;
+  phase: "unsent" | "step2" | "live";
+  seq: number;
+}
+
+/**
+ * A delete fence (ADR 0017). The server handles a socket's frames in order,
+ * and an `ack` covers everything the socket sent before the server sent it.
+ * So once the `pong` for a ping sent after frame N has arrived, any `ack`
+ * that arrives after it covers frame N, deletes included. The empty update
+ * sent on the `pong` makes sure such an `ack` comes.
+ */
+interface Fence {
+  readonly nonce: number;
+  /** Frames up to this sequence number are covered once the fence completes. */
+  readonly coversSeq: number;
+  stage: "ping" | "pong";
+}
+
+interface Connection {
+  socket: Socket | undefined;
+  stage: "token" | "opening" | "authenticating" | "handshaking" | "open";
+  role: "viewer" | "editor" | undefined;
+  /** Frames sent that the server acknowledges: step 2 and updates. */
+  sent: number;
+  /** The latest ack's state vector, as sent. */
+  ackBytes: Uint8Array;
+  fence: Fence | undefined;
+  /** Live frames up to here are fenced: their deletes are covered by an `ack`. */
+  fencedSeq: number;
+  fenceTimer: ReturnType<typeof setTimeout> | undefined;
+  lastFenceAt: number;
+}
+
+function covers(ack: Map<number, number>, to: Map<number, number>): boolean {
+  for (const [client, clock] of to) {
+    if ((ack.get(client) ?? 0) < clock) return false;
+  }
+  return true;
+}
+
+function hasDeletes(update: Uint8Array): boolean {
+  return Y.decodeUpdate(update).ds.clients.size > 0;
+}
+
+/**
+ * Keeps one Y.Doc in sync with one room on the sync server, and reports a
+ * status that's never more optimistic than the server's acknowledgements.
+ *
+ * Reconnection (#43), heartbeats (#44) and demo hooks (#45) build on this;
+ * here a lost connection just leaves the client `offline` until `connect()`.
+ */
+export class SyncClient {
+  private readonly options: SyncClientOptions;
+  private readonly socketFactory: SocketFactory;
+  private readonly fenceIntervalMs: number;
+  private readonly pendingUpdates: Pending[] = [];
+  private readonly listeners = new Set<(state: SyncState) => void>();
+  private conn: Connection | undefined;
+  private nonce = 0;
+  private errorKind: ErrorKind | undefined;
+  private role: "viewer" | "editor" | undefined;
+  private lastClose: SyncState["lastClose"];
+  private docMeta: SyncState["docMeta"];
+  private snapshot: SyncState;
+  private destroyed = false;
+
+  constructor(options: SyncClientOptions) {
+    this.options = options;
+    this.socketFactory = options.socket ?? webSocketFactory;
+    this.fenceIntervalMs = options.fenceIntervalMs ?? DEFAULT_FENCE_INTERVAL_MS;
+    // Content already in the doc (from IndexedDB, say) is pending until the
+    // first handshake's ack: the server may never have seen it.
+    const initial = Y.decodeStateVector(Y.encodeStateVector(options.doc));
+    if (initial.size > 0) {
+      this.pendingUpdates.push({ to: initial, deletes: false, phase: "unsent", seq: 0 });
+    }
+    options.doc.on("update", this.onLocalUpdate);
+    this.snapshot = this.compute();
+  }
+
+  get state(): SyncState {
+    return this.snapshot;
+  }
+
+  /** Calls `listener` on every change of state. Returns the unsubscribe function. */
+  subscribe(listener: (state: SyncState) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Opens a connection unless one is open or opening. Clears an earlier error. */
+  connect(): void {
+    if (this.destroyed) throw new Error("SyncClient is destroyed");
+    if (this.conn !== undefined) return;
+    const conn: Connection = {
+      socket: undefined,
+      stage: "token",
+      role: undefined,
+      sent: 0,
+      ackBytes: new Uint8Array([0]),
+      fence: undefined,
+      fencedSeq: 0,
+      fenceTimer: undefined,
+      lastFenceAt: Number.NEGATIVE_INFINITY,
+    };
+    this.conn = conn;
+    this.errorKind = undefined;
+    this.emit();
+    void this.open(conn);
+  }
+
+  /** Closes the connection with 1000. Local edits keep counting as pending. */
+  disconnect(): void {
+    const conn = this.conn;
+    if (conn === undefined) return;
+    conn.socket?.close(CloseCode.Normal, "client disconnect");
+    this.detach(conn);
+    this.emit();
+  }
+
+  /** Disconnects, stops watching the doc and drops every listener. */
+  destroy(): void {
+    this.disconnect();
+    this.options.doc.off("update", this.onLocalUpdate);
+    this.listeners.clear();
+    this.destroyed = true;
+  }
+
+  private async open(conn: Connection): Promise<void> {
+    let token: string;
+    try {
+      token = await this.options.token();
+    } catch {
+      if (this.conn !== conn) return;
+      this.detach(conn);
+      this.emit();
+      return;
+    }
+    if (this.conn !== conn) return;
+    conn.stage = "opening";
+    const url = `${this.options.url.replace(/\/+$/, "")}/rooms/${encodeURIComponent(this.options.docId)}`;
+    conn.socket = this.socketFactory(url, {
+      open: () => {
+        if (this.conn !== conn) return;
+        conn.stage = "authenticating";
+        const traceId = this.options.traceId?.() ?? globalThis.crypto.randomUUID();
+        this.send(conn, { type: "auth", protocolVersion: PROTOCOL_VERSION, token, traceId });
+        this.emit();
+      },
+      message: (data) => {
+        if (this.conn === conn) this.receive(conn, data);
+      },
+      close: (code, reason) => {
+        if (this.conn !== conn) return;
+        this.lastClose = { code, reason };
+        this.errorKind = errorForClose(code);
+        this.detach(conn);
+        this.emit();
+      },
+    });
+  }
+
+  private receive(conn: Connection, data: Uint8Array | string): void {
+    const result = typeof data === "string" ? undefined : decode(data);
+    if (result === undefined || !result.ok) {
+      this.fail(conn, "malformed server frame");
+      return;
+    }
+    const message = result.message;
+    switch (message.type) {
+      case "auth-ok":
+        if (conn.stage !== "authenticating") break;
+        conn.stage = "handshaking";
+        conn.role = message.role === Role.Editor ? "editor" : "viewer";
+        this.role = conn.role;
+        this.send(conn, {
+          type: "sync-step1",
+          stateVector: Y.encodeStateVector(this.options.doc),
+        });
+        break;
+      case "sync-step1":
+        this.answerStep1(conn, message.stateVector);
+        break;
+      case "sync-step2":
+      case "sync-update":
+        try {
+          Y.applyUpdate(this.options.doc, message.update, this);
+        } catch {
+          this.fail(conn, "malformed server update");
+          return;
+        }
+        break;
+      case "ack":
+        this.onAck(conn, message.stateVector);
+        break;
+      case "pong":
+        this.onPong(conn, message.nonce);
+        break;
+      case "doc-meta":
+        this.docMeta = { docBytes: message.docBytes, maxDocBytes: message.maxDocBytes };
+        break;
+      default:
+        // `error` (awareness-rejected) and awareness are for later milestones.
+        break;
+    }
+    this.emit();
+  }
+
+  private answerStep1(conn: Connection, serverVector: Uint8Array): void {
+    if (conn.stage !== "handshaking") return;
+    if (conn.role === "viewer") {
+      // A viewer's non-empty step 2 is closed with 4403 (RFC 0001), so local
+      // edits stay pending: they can't be synced, and the status says so.
+      this.send(conn, { type: "sync-step2", update: EMPTY_UPDATE });
+      conn.sent++;
+      return;
+    }
+    let update: Uint8Array;
+    try {
+      update = Y.encodeStateAsUpdate(this.options.doc, serverVector);
+    } catch {
+      this.fail(conn, "malformed server state vector");
+      return;
+    }
+    // A diff against the server's vector, plus the whole delete set: it carries
+    // every unsent update, deletes included.
+    for (const p of this.pendingUpdates) if (p.phase === "unsent") p.phase = "step2";
+    this.send(conn, { type: "sync-step2", update });
+    conn.sent++;
+  }
+
+  private onAck(conn: Connection, encoded: Uint8Array): void {
+    let ack: Map<number, number>;
+    try {
+      ack = Y.decodeStateVector(encoded);
+    } catch {
+      this.fail(conn, "malformed ack");
+      return;
+    }
+    if (conn.stage !== "handshaking" && conn.stage !== "open") return;
+    conn.ackBytes = encoded;
+    if (conn.stage === "handshaking") {
+      // The first ack follows the step 2 (the server sends none before it), so
+      // it covers everything the step 2 carried.
+      conn.stage = "open";
+      this.settle((p) => p.phase === "step2" && covers(ack, p.to));
+      this.flushUnsent(conn);
+    } else if (conn.fence?.stage === "pong") {
+      conn.fencedSeq = conn.fence.coversSeq;
+      conn.fence = undefined;
+    }
+    this.settle(
+      (p) => p.phase === "live" && covers(ack, p.to) && (!p.deletes || p.seq <= conn.fencedSeq),
+    );
+    this.scheduleFence(conn);
+  }
+
+  private onPong(conn: Connection, nonce: number): void {
+    const fence = conn.fence;
+    if (fence === undefined || fence.stage !== "ping" || fence.nonce !== nonce) return;
+    fence.stage = "pong";
+    // The server owes an ack for this, and it will arrive after the pong.
+    this.send(conn, { type: "sync-update", update: EMPTY_UPDATE });
+    conn.sent++;
+  }
+
+  private onLocalUpdate = (update: Uint8Array, origin: unknown): void => {
+    if (origin === this) return;
+    const to = Y.parseUpdateMeta(update).to;
+    const deletes = hasDeletes(update);
+    if (to.size === 0 && !deletes) return;
+    const pending: Pending = { to, deletes, phase: "unsent", seq: 0 };
+    this.pendingUpdates.push(pending);
+    const conn = this.conn;
+    if (conn?.stage === "open" && conn.role === "editor") {
+      this.send(conn, { type: "sync-update", update });
+      pending.phase = "live";
+      pending.seq = ++conn.sent;
+      this.scheduleFence(conn);
+    }
+    this.emit();
+  };
+
+  /** After the handshake: sends what was edited while it ran, as one update. */
+  private flushUnsent(conn: Connection): void {
+    if (conn.role !== "editor") return;
+    const unsent = this.pendingUpdates.filter((p) => p.phase === "unsent");
+    if (unsent.length === 0) return;
+    // Everything the ack doesn't cover, plus the whole delete set.
+    const missing = Y.encodeStateAsUpdate(this.options.doc, conn.ackBytes);
+    this.send(conn, { type: "sync-update", update: missing });
+    const seq = ++conn.sent;
+    for (const p of unsent) {
+      p.phase = "live";
+      p.seq = seq;
+    }
+  }
+
+  /** Starts a fence if a sent delete is waiting for one, at most once per interval. */
+  private scheduleFence(conn: Connection): void {
+    if (conn.fence !== undefined || conn.fenceTimer !== undefined) return;
+    const waiting = this.pendingUpdates.some(
+      (p) => p.phase === "live" && p.deletes && p.seq > conn.fencedSeq,
+    );
+    if (!waiting) return;
+    const delay = Math.max(0, conn.lastFenceAt + this.fenceIntervalMs - Date.now());
+    conn.fenceTimer = setTimeout(() => {
+      conn.fenceTimer = undefined;
+      if (this.conn !== conn) return;
+      conn.lastFenceAt = Date.now();
+      this.nonce = (this.nonce + 1) % 0x1_0000_0000;
+      conn.fence = { nonce: this.nonce, coversSeq: conn.sent, stage: "ping" };
+      this.send(conn, { type: "ping", nonce: this.nonce });
+    }, delay);
+  }
+
+  private settle(done: (p: Pending) => boolean): void {
+    for (let i = this.pendingUpdates.length - 1; i >= 0; i--) {
+      if (done(this.pendingUpdates[i] as Pending)) this.pendingUpdates.splice(i, 1);
+    }
+  }
+
+  private send(conn: Connection, message: Message): void {
+    conn.socket?.send(encode(message));
+  }
+
+  /** The server broke the protocol: close with 4400 and stop. */
+  private fail(conn: Connection, reason: string): void {
+    conn.socket?.close(CloseCode.MalformedMessage, reason);
+    this.lastClose = { code: CloseCode.MalformedMessage, reason };
+    this.errorKind = "protocol";
+    this.detach(conn);
+    this.emit();
+  }
+
+  /** Forgets the connection. Whatever it had sent but not had acknowledged goes back to unsent. */
+  private detach(conn: Connection): void {
+    if (conn.fenceTimer !== undefined) clearTimeout(conn.fenceTimer);
+    for (const p of this.pendingUpdates) {
+      p.phase = "unsent";
+      p.seq = 0;
+    }
+    if (this.conn === conn) this.conn = undefined;
+  }
+
+  private compute(): SyncState {
+    const conn = this.conn;
+    let status: Status;
+    if (conn === undefined) status = this.errorKind === undefined ? "offline" : "error";
+    else if (conn.stage === "token" || conn.stage === "opening" || conn.stage === "authenticating")
+      status = "connecting";
+    else if (conn.stage === "open" && this.pendingUpdates.length === 0) status = "synced";
+    else status = "syncing";
+    return {
+      status,
+      pending: this.pendingUpdates.length,
+      role: this.role,
+      error: conn === undefined ? this.errorKind : undefined,
+      lastClose: this.lastClose,
+      docMeta: this.docMeta,
+    };
+  }
+
+  private emit(): void {
+    const next = this.compute();
+    const prev = this.snapshot;
+    if (
+      next.status === prev.status &&
+      next.pending === prev.pending &&
+      next.role === prev.role &&
+      next.error === prev.error &&
+      next.lastClose === prev.lastClose &&
+      next.docMeta === prev.docMeta
+    )
+      return;
+    this.snapshot = next;
+    for (const listener of [...this.listeners]) listener(next);
+  }
+}

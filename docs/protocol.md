@@ -118,7 +118,11 @@ An `ack` with state vector *S* means two things:
 - The room's durable state covers *S*. In M3, durable means applied in memory; from M4 it means written to Postgres ([ADR 0014](adr/0014-ack-covers-durable-state.md)).
 - *S* covers everything this connection sent before the `ack`.
 
-**Client rule:** the client is **synced** when, for every client ID *c* in its local state vector, *S*[*c*] ≥ local[*c*]. The comparison covers the whole vector, not just the current client ID, so edits loaded from IndexedDB under earlier sessions' IDs count too.
+**Client rule** ([ADR 0017](adr/0017-synced-covers-deletes-with-a-ping-fence.md), amending RFC 0001's): the client keeps a list of its own updates the server hasn't acknowledged, and is **synced** once the handshake is done and the list is empty. The pending count is the list's length.
+
+- **The handshake:** the first `ack` on a connection covers everything in the client's step 2, deletes included.
+- **Inserts:** an update is acknowledged once *S*[*c*] ≥ its end clock for every client ID *c* it touches. Only the client's own updates count, so a peer's update arriving after the last `ack` doesn't hold "synced" back. Content already in the doc at startup (from IndexedDB, under earlier sessions' client IDs) counts as one pending update until the first handshake.
+- **Deletes** don't advance the state vector, so *S* can't show them. After sending one, the client sends `ping(n)`. On `pong(n)` it sends an empty `sync-update`. The first `ack` after that `pong` covers the delete. Fences are throttled to one in flight and one per 200 ms.
 
 **Server rules:**
 - One `ack` may cover several updates.

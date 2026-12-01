@@ -80,6 +80,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#39**: `/healthz` and `/readyz`. Readiness is false only while draining, and never checks Postgres or Redis ([ADR 0012](docs/adr/0012-readiness-ignores-shared-dependencies.md)). During a drain, HTTP stays up so health checks can see it
 - **#40**: structured JSON logs. Every line about a socket carries a `connId`, and each close is logged once with who closed it, the code, sizes and duration. A test sends a marker through every client-controlled field (text, presence, frames, tokens, path, close reason) and checks it appears in no encoding
 - **#41**: Prometheus `/metrics` on its own port (9464, never the public one): connections, rooms, messages and bytes by type in each direction, rejects and auth failures by reason, closes by code, event-loop lag and memory. Labels take values from fixed lists only. Local Prometheus scrapes it (target `up`), and `promtool check metrics` passes on the output
+- **#42**: `packages/sync-client`, the production client's state machine: `connecting → syncing → synced`, `offline`, `error` by close code, and a pending count of unacknowledged local updates. "Synced" needs an `ack` covering every local update. RFC 0001's state-vector rule missed deletes (they don't advance the state vector), so deletes wait for a ping fence ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)). Tested with a fake socket and against the real server in-process. Reconnection, heartbeats and demo hooks follow in #43–#45
 
 ## Known issues
 

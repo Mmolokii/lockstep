@@ -193,6 +193,8 @@ The message stays the same between M3 and M4; only the promise gets stronger. Th
 
 **Client rule:** the client is synced when, for every client ID *c* in its local state vector, *S*[*c*] ≥ local[*c*].
 
+> **Amended by [ADR 0017](../adr/0017-synced-covers-deletes-with-a-ping-fence.md)** (#42): this rule misses deletes, which don't advance the state vector, and holds back "synced" after a peer's update. The client counts its own updates instead, and fences deletes with a ping. See [docs/protocol.md](../protocol.md#ack).
+
 The client compares its whole state vector, not just its own client ID, on purpose. Updates loaded from IndexedDB were written under earlier sessions' client IDs, and the comparison covers them too. The pending count shown in the UI is the number of client IDs where *S* falls short.
 
 **Server rules:**

@@ -1,0 +1,139 @@
+import { createTokenVerifier, type SyncServer, startSyncServer } from "@lockstep/sync";
+import { generateKeyPair, tokenFor } from "@lockstep/sync/testing";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { SyncClient, type SyncState } from "./client.ts";
+
+// The client against the real sync server in-process: real sockets (Node's
+// WebSocket through webSocketFactory), real encoders, real acks.
+
+const DOC = "5d1e3f0a-2b4c-4d6e-8f10-a1b2c3d4e5f6";
+const keys = generateKeyPair();
+const verifier = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]));
+
+let server: SyncServer | undefined;
+const clients: SyncClient[] = [];
+afterEach(async () => {
+  for (const c of clients.splice(0)) c.destroy();
+  await server?.close();
+  server = undefined;
+});
+
+function client(role: "editor" | "viewer" = "editor", doc = new Y.Doc()): SyncClient {
+  if (server === undefined) throw new Error("start the server first");
+  const c = new SyncClient({
+    url: `ws://127.0.0.1:${server.port}`,
+    docId: DOC,
+    doc,
+    token: () => tokenFor(keys, DOC, role),
+  });
+  clients.push(c);
+  return c;
+}
+
+function until(c: SyncClient, test: (s: SyncState) => boolean, timeoutMs = 3000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (test(c.state)) return resolve();
+    const timer = setTimeout(() => {
+      off();
+      reject(new Error(`timed out; state ${JSON.stringify(c.state)}`));
+    }, timeoutMs);
+    const off = c.subscribe((s) => {
+      if (!test(s)) return;
+      clearTimeout(timer);
+      off();
+      resolve();
+    });
+  });
+}
+
+const synced = (s: SyncState) => s.status === "synced";
+
+describe("against the real sync server", () => {
+  it("syncs two editors, and reaches synced after a delete only once it's acknowledged", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const a = client("editor", docA);
+    const b = client("editor", docB);
+    a.connect();
+    b.connect();
+    await Promise.all([until(a, synced), until(b, synced)]);
+    expect(a.state.role).toBe("editor");
+    expect(a.state.docMeta?.maxDocBytes).toBeGreaterThan(0);
+
+    docA.getText("t").insert(0, "hello world");
+    expect(a.state.status).toBe("syncing");
+    await until(a, synced);
+    await new Promise<void>((resolve) => {
+      const check = () => docB.getText("t").toString() === "hello world" && resolve();
+      docB.on("update", check);
+      check();
+    });
+
+    // A delete leaves the state vector as it was; synced has to wait for the fence.
+    const before = Y.encodeStateVector(docA);
+    docA.getText("t").delete(5, 6);
+    expect(Y.encodeStateVector(docA)).toEqual(before);
+    expect(a.state).toMatchObject({ status: "syncing", pending: 1 });
+    await until(a, synced);
+    expect(a.state.pending).toBe(0);
+    await new Promise<void>((resolve) => {
+      const check = () => docB.getText("t").toString() === "hello" && resolve();
+      docB.on("update", check);
+      check();
+    });
+    // B received A's updates and owes nothing.
+    expect(b.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
+  it("lets a viewer reach synced, and keeps its local edits pending", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const doc = new Y.Doc();
+    const v = client("viewer", doc);
+    v.connect();
+    await until(v, synced);
+    expect(v.state.role).toBe("viewer");
+    doc.getText("t").insert(0, "nope");
+    expect(v.state).toMatchObject({ status: "syncing", pending: 1 });
+  });
+
+  it("goes offline when the server drains, and resyncs offline edits on connect", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const doc = new Y.Doc();
+    const a = client("editor", doc);
+    a.connect();
+    await until(a, synced);
+    const port = server.port;
+    await server.drain();
+    await server.close();
+    await until(a, (s) => s.status === "offline");
+    expect(a.state.lastClose?.code).toBe(1012);
+
+    doc.getText("t").insert(0, "typed offline");
+    expect(a.state.pending).toBe(1);
+    server = await startSyncServer({ port, verifier });
+    a.connect();
+    await until(a, synced);
+
+    const late = new Y.Doc();
+    const c = client("editor", late);
+    c.connect();
+    await until(c, synced);
+    expect(late.getText("t").toString()).toBe("typed offline");
+  });
+
+  it("reports a wrong room as access removed", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const c = new SyncClient({
+      url: `ws://127.0.0.1:${server.port}`,
+      docId: DOC,
+      doc: new Y.Doc(),
+      token: () => tokenFor(keys, "another-doc"),
+    });
+    clients.push(c);
+    c.connect();
+    await until(c, (s) => s.status === "error");
+    expect(c.state).toMatchObject({ error: "access-removed", lastClose: { code: 4403 } });
+  });
+});

@@ -83,6 +83,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation. Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
 | `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
+| `packages/sync-client` | Browser side of the protocol: handshake, ack-driven status and pending count ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)) |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |
 | `packages/crdt-lab` | Toy CRDT and convergence harness (never imported by the app) |
 | `verify/` | Verification CLI |
