@@ -600,6 +600,20 @@ describe("closes", () => {
     expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
   });
 
+  it("keeps a delete lost in flight pending when the next connection is as a viewer", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.doc.getText("t").insert(0, "abc");
+    h.ack();
+    h.doc.getText("t").delete(0, 1);
+    expect(s.of("sync-update")).toHaveLength(2);
+    // Dropped before the server saw the delete; access is now view-only.
+    s.serverClose(1006);
+    await handshake(h, Role.Viewer);
+    expect(h.server.getText("t").toString()).toBe("abc");
+    expect(h.client.state).toMatchObject({ status: "syncing", pending: 1 });
+  });
+
   it("clears the error when connect is called again", async () => {
     const h = setup();
     const s = await handshake(h);
