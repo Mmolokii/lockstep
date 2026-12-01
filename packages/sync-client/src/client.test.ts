@@ -1082,15 +1082,21 @@ describe("heartbeat (#44)", () => {
     const h = setup();
     const s = await handshake(h);
     await vi.advanceTimersByTimeAsync(INTERVAL);
+    s.deliver({ type: "pong", nonce: s.of("ping")[0]?.nonce ?? -1 });
+    await vi.advanceTimersByTimeAsync(INTERVAL);
+    // A ping in flight when the client disconnects: its deadline must go too.
+    expect(s.of("ping")).toHaveLength(2);
     h.client.disconnect();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(INTERVAL * 3);
-    expect(s.of("ping")).toHaveLength(1);
+    expect(s.of("ping")).toHaveLength(2);
     expect(h.client.state.lastClose).toBeUndefined();
 
     h.client.connect();
     const s2 = await handshake(h);
     await vi.advanceTimersByTimeAsync(INTERVAL);
     h.network.set(false);
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(INTERVAL * 3);
     expect(s2.of("ping")).toHaveLength(1);
     expect(h.client.state).toMatchObject({
