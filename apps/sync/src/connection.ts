@@ -12,6 +12,12 @@ import {
 } from "@lockstep/protocol";
 import * as Y from "yjs";
 import { type Logger, silentLogger } from "./log.ts";
+import {
+  type ConnectionMetrics,
+  noopConnectionMetrics,
+  type ReceivedType,
+  rejectReason,
+} from "./metrics.ts";
 import { TokenBucket } from "./rate-limit.ts";
 import type { Room, RoomRegistry } from "./room.ts";
 import type { TokenRole, TokenVerifier } from "./tokens.ts";
@@ -41,6 +47,8 @@ export interface ConnectionOptions {
   onClose?: (code: number, reason: string) => void;
   /** Already carries this connection's `connId` and `docId` (#40). */
   log?: Logger;
+  /** Counters for /metrics (#41). */
+  metrics?: ConnectionMetrics;
 }
 
 /** Closes that are routine: a deploy, or a clean goodbye. Anything else the server closes is a warning. */
@@ -86,6 +94,7 @@ export class Connection {
   private readonly options: ConnectionOptions;
   private readonly bucket: TokenBucket;
   private readonly log: Logger;
+  private readonly metrics: ConnectionMetrics;
   private readonly now: () => number;
   private readonly openedAt: number;
   /** Set when the server decided to close, so the close line says why. */
@@ -100,13 +109,14 @@ export class Connection {
   constructor(options: ConnectionOptions) {
     this.options = options;
     this.log = options.log ?? silentLogger;
+    this.metrics = options.metrics ?? noopConnectionMetrics;
     this.now = options.now ?? (() => performance.now());
     this.openedAt = this.now();
     this.bucket = new TokenBucket(options.ratePerSecond, options.rateBurst, options.now);
-    const timer = setTimeout(
-      () => this.close(CloseCode.InvalidToken, "auth timeout"),
-      options.authTimeoutMs,
-    );
+    const timer = setTimeout(() => {
+      this.metrics.authFailed("timeout");
+      this.close(CloseCode.InvalidToken, "auth timeout");
+    }, options.authTimeoutMs);
     this.state = { kind: "awaiting-auth", timer };
   }
 
@@ -119,41 +129,51 @@ export class Connection {
     if (this.state.kind === "closed") return;
     this.framesIn += 1;
     this.bytesIn += data.length;
+    this.metrics.received(this.process(data, binary, this.state), data.length);
+  }
+
+  /** Handles one frame and returns its type for the metrics. */
+  private process(
+    data: Uint8Array,
+    binary: boolean,
+    state: Exclude<State, { kind: "closed" }>,
+  ): ReceivedType {
     // Limits come before decoding, so an oversized frame or a flood costs no parsing.
     if (data.length > this.options.maxMessageBytes) {
       this.close(
         CloseCode.TooLarge,
         `message of ${data.length} bytes exceeds ${this.options.maxMessageBytes}`,
       );
-      return;
+      return "unparsed";
     }
     if (!this.bucket.take()) {
       this.close(CloseCode.RateLimited, "rate limit exceeded");
-      return;
+      return "unparsed";
     }
     if (!binary) {
       this.close(CloseCode.MalformedMessage, "text frame");
-      return;
+      return "unparsed";
     }
     const result = decode(data);
     if (!result.ok) {
       this.close(...decodeFailure(result.error));
-      return;
+      return "unparsed";
     }
     const message = result.message;
     if (sender(message.type) === "server") {
       this.close(CloseCode.MalformedMessage, `server-only message: ${message.type}`);
-      return;
+      return message.type;
     }
-    if (this.state.kind === "awaiting-auth") {
+    if (state.kind === "awaiting-auth") {
       if (message.type !== "auth") {
         this.close(CloseCode.InvalidToken, "message before auth");
-        return;
+        return message.type;
       }
       this.authenticate(message.token, message.traceId);
-      return;
+      return message.type;
     }
-    this.handle(message, this.state);
+    this.handle(message, state);
+    return message.type;
   }
 
   /**
@@ -186,6 +206,7 @@ export class Connection {
       bytesOut: this.bytesOut,
     };
     const server = this.serverClose;
+    this.metrics.closed(server === undefined ? "client" : "server", server?.code ?? code);
     if (server === undefined) {
       this.log.info("connection.close", { initiator: "client", code, ...fields });
       return;
@@ -203,14 +224,17 @@ export class Connection {
     const verified = this.options.verifier.verify(token);
     if (!verified.ok) {
       this.log.warn("connection.auth_failed", { reason: verified.reason });
+      this.metrics.authFailed(verified.reason);
       this.close(CloseCode.InvalidToken, `token ${verified.reason}`);
       return;
     }
     if (verified.claims.doc !== this.options.docId) {
       this.log.warn("connection.auth_failed", { reason: "wrong-room" });
+      this.metrics.authFailed("wrong-room");
       this.close(CloseCode.Forbidden, "token is for another room");
       return;
     }
+    this.metrics.authenticated();
     // IDs only: the user, the token's own ID and the client's trace ID, never the token.
     this.log.info("connection.authenticated", {
       userId: verified.claims.sub,
@@ -290,6 +314,7 @@ export class Connection {
   }
 
   private rejectAwareness(detail: string): void {
+    this.metrics.rejected("awareness-rejected");
     this.send({ type: "error", code: ErrorCode.AwarenessRejected, detail });
   }
 
@@ -348,12 +373,12 @@ export class Connection {
   }
 
   private send(message: Message): void {
-    if (this.state.kind !== "closed") this.transmit(encode(message));
+    if (this.state.kind !== "closed") this.transmit(encode(message), message.type);
   }
 
   /** Called by the room with another member's update, already encoded. */
-  deliver(frame: Uint8Array): void {
-    if (this.state.kind === "open") this.transmit(frame);
+  deliver(frame: Uint8Array, type: Message["type"]): void {
+    if (this.state.kind === "open") this.transmit(frame, type);
   }
 
   /**
@@ -361,9 +386,10 @@ export class Connection {
    * reading would otherwise make the server queue every update for it forever;
    * past the threshold it's closed with 1013 and resyncs when it reconnects.
    */
-  private transmit(frame: Uint8Array): void {
+  private transmit(frame: Uint8Array, type: Message["type"]): void {
     this.framesOut += 1;
     this.bytesOut += frame.length;
+    this.metrics.sent(type, frame.length);
     this.options.peer.send(frame);
     const buffered = this.options.peer.bufferedAmount();
     if (buffered > this.options.maxBufferedBytes) {
@@ -384,6 +410,8 @@ export class Connection {
     this.leave();
     this.state = { kind: "closed" };
     this.serverClose = { code, reason };
+    const rejected = rejectReason(code);
+    if (rejected !== undefined) this.metrics.rejected(rejected);
     this.options.peer.close(code, reason);
     this.options.onClose?.(code, reason);
   }

@@ -7,7 +7,9 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
-  # M3: sync server instances are added here, e.g.
-  # - job_name: sync
-  #   static_configs:
-  #     - targets: ["sync-1:9464", "sync-2:9464"]
+  # The sync server runs on the host (pnpm --filter @lockstep/sync dev) and
+  # serves /metrics on SYNC_METRICS_PORT (#41). Containerised instances
+  # (sync-1, sync-2) replace this target when they join the compose file.
+  - job_name: sync
+    static_configs:
+      - targets: ["host.docker.internal:9464"]

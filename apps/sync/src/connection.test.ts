@@ -347,7 +347,10 @@ describe("rooms", () => {
 
   it("don't deliver to a connection that hasn't authenticated", () => {
     const pending = connect();
-    pending.connection.deliver(encode({ type: "sync-update", update: EMPTY_UPDATE }));
+    pending.connection.deliver(
+      encode({ type: "sync-update", update: EMPTY_UPDATE }),
+      "sync-update",
+    );
     expect(pending.peer.sent).toEqual([]);
     pending.connection.dispose();
   });

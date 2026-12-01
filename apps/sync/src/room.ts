@@ -1,9 +1,15 @@
-import { type AwarenessEntry, encode, encodeAwarenessUpdate } from "@lockstep/protocol";
+import {
+  type AwarenessEntry,
+  encode,
+  encodeAwarenessUpdate,
+  type Message,
+} from "@lockstep/protocol";
 import * as Y from "yjs";
 
 /** What a room needs from a connection: somewhere to send frames. */
 export interface RoomMember {
-  deliver(frame: Uint8Array): void;
+  /** `type` is the frame's message type, for the metrics. */
+  deliver(frame: Uint8Array, type: Message["type"]): void;
 }
 
 /**
@@ -33,7 +39,7 @@ export class Room {
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       const frame = encode({ type: "sync-update", update });
       for (const member of this.members) {
-        if (member !== origin) member.deliver(frame);
+        if (member !== origin) member.deliver(frame, "sync-update");
       }
     });
   }
@@ -85,7 +91,7 @@ export class Room {
   private broadcastAwareness(entry: AwarenessEntry, from: RoomMember): void {
     const frame = encode({ type: "awareness", update: encodeAwarenessUpdate([entry]) });
     for (const member of this.members) {
-      if (member !== from) member.deliver(frame);
+      if (member !== from) member.deliver(frame, "awareness");
     }
   }
 
@@ -136,7 +142,7 @@ export class Room {
         docBytes: this.measuredBytes,
         maxDocBytes: this.maxDocBytes,
       });
-      for (const member of this.members) member.deliver(frame);
+      for (const member of this.members) member.deliver(frame, "doc-meta");
     }
     return "applied";
   }

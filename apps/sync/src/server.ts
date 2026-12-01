@@ -5,6 +5,8 @@ import { CloseCode } from "@lockstep/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { Connection } from "./connection.ts";
 import { type Logger, silentLogger } from "./log.ts";
+import { SyncMetrics } from "./metrics.ts";
+import { CONTENT_TYPE } from "./metrics-registry.ts";
 import { RoomRegistry } from "./room.ts";
 import type { TokenVerifier } from "./tokens.ts";
 
@@ -33,6 +35,13 @@ export interface SyncServerOptions {
   onConnectionClosed?: (info: { docId: string; code: number; reason: string }) => void;
   /** Structured logs (#40). Defaults to silent, so tests and embedders stay quiet. */
   logger?: Logger;
+  /**
+   * Serves Prometheus `/metrics` on its own listener (#41), apart from the
+   * public sync port. 0 picks a free port; omit for no listener.
+   */
+  metricsPort?: number;
+  /** Defaults to 127.0.0.1: metrics are for the scraper, not the internet. */
+  metricsHost?: string;
 }
 
 export interface DrainResult {
@@ -45,7 +54,10 @@ export interface DrainResult {
 
 export interface SyncServer {
   readonly port: number;
+  /** The metrics listener's port, if `metricsPort` was given. */
+  readonly metricsPort: number | undefined;
   readonly rooms: RoomRegistry;
+  readonly metrics: SyncMetrics;
   /** True once a drain has begun: readiness reports false (#39). */
   isDraining(): boolean;
   /**
@@ -106,11 +118,16 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const alive = new WeakSet<WebSocket>();
   const connectionOf = new WeakMap<WebSocket, Connection>();
   const rooms = new RoomRegistry(maxDocBytes);
+  const metrics = new SyncMetrics({
+    connections: () => wss.clients.size,
+    rooms: () => rooms.count,
+    draining: () => drainPromise !== undefined,
+  });
 
   // ADR 0012: liveness says the process answers; readiness says it should get
   // new connections, which is false only while draining. Neither checks
   // Postgres or Redis: they're shared, so failing on them would pull every
-  // instance out at once. /metrics arrives with #41.
+  // instance out at once. /metrics has its own listener (#41).
   const http = createServer((req, res) => {
     const path = (req.url ?? "").split("?", 1)[0];
     if (path !== "/healthz" && path !== "/readyz") {
@@ -140,6 +157,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       // Draining: no new WebSockets. HTTP stays up so /readyz can say so (ADR 0012).
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       log.debug("upgrade.refused", { reason: "draining" });
+      metrics.rejected("draining");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => attach(ws, roomIdFromPath(req.url)));
@@ -153,20 +171,29 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     // never the frame's bytes.
     ws.on("error", (error: Error & { code?: string }) => {
       connLog.warn("connection.error", { error: error.code ?? error.name });
+      if (error.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
+        // ws closes with 1009 itself; record it as the server's close.
+        metrics.rejected("too-large");
+        connectionOf.get(ws)?.closedByServer(CloseCode.MessageTooBig, "message too big");
+      }
     });
     if (docId === undefined) {
       // Accepted then closed, so the client sees a reason instead of a bare 1006.
       // The path itself isn't logged: it's whatever the client sent.
       connLog.info("connection.rejected", { code: CloseCode.RoomNotFound });
+      metrics.rejected("room-not-found");
+      metrics.closed("server", CloseCode.RoomNotFound);
       ws.close(CloseCode.RoomNotFound, "not a room path");
       return;
     }
     alive.add(ws);
     ws.on("pong", () => alive.add(ws));
     connLog.info("connection.open");
+    metrics.opened();
     const connection = new Connection({
       docId,
       log: connLog,
+      metrics,
       rooms,
       verifier: options.verifier,
       authTimeoutMs,
@@ -214,9 +241,47 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const port = await listen(http, options.port, options.host ?? "127.0.0.1").catch(
     (error: unknown) => {
       clearInterval(heartbeat);
+      metrics.stop();
       throw error;
     },
   );
+
+  // Its own listener, so the public port never serves /metrics.
+  const metricsHttp =
+    options.metricsPort === undefined
+      ? undefined
+      : createServer((req, res) => {
+          const path = (req.url ?? "").split("?", 1)[0];
+          if (path !== "/metrics") {
+            res.writeHead(404).end();
+            return;
+          }
+          if (req.method !== "GET" && req.method !== "HEAD") {
+            res.writeHead(405, { allow: "GET, HEAD" }).end();
+            return;
+          }
+          const body = metrics.render();
+          res.writeHead(200, { "content-type": CONTENT_TYPE, "cache-control": "no-store" });
+          res.end(req.method === "HEAD" ? undefined : body);
+        });
+  const metricsPort =
+    metricsHttp === undefined
+      ? undefined
+      : await listen(
+          metricsHttp,
+          options.metricsPort ?? 0,
+          options.metricsHost ?? "127.0.0.1",
+        ).catch((error: unknown) => {
+          clearInterval(heartbeat);
+          metrics.stop();
+          http.close();
+          throw error;
+        });
+  const stopMetrics = () => {
+    metrics.stop();
+    metricsHttp?.close();
+    metricsHttp?.closeAllConnections();
+  };
 
   const drain = (budgetMs = drainBudgetMs): Promise<DrainResult> => {
     drainPromise ??= new Promise<DrainResult>((resolve) => {
@@ -232,6 +297,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
         // The listener stayed open so health checks could see "draining"; close it now.
         http.close();
         http.closeAllConnections();
+        stopMetrics();
         resolve({ clients, terminated, durationMs: Math.round(performance.now() - started) });
       };
       const deadline = setTimeout(() => {
@@ -256,7 +322,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
 
   return {
     port,
+    metricsPort,
     rooms,
+    metrics,
     isDraining: () => drainPromise !== undefined,
     drain,
     socketCount: () => wss.clients.size,
@@ -266,6 +334,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
         clearInterval(heartbeat);
         for (const client of wss.clients) client.terminate();
         wss.close();
+        stopMetrics();
         http.close(() => resolve());
       }),
   };

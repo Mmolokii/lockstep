@@ -94,6 +94,35 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 
 **What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.
 
+## Read sync server metrics · _implemented (#41)_
+
+The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METRICS_PORT` (9464), bound to `SYNC_METRICS_HOST` (127.0.0.1). The public sync port answers `/metrics` with 404, so metrics never face the internet.
+
+**Locally:** `pnpm infra:up`, then `pnpm --filter @lockstep/sync dev`. Prometheus (http://localhost:9090) scrapes `host.docker.internal:9464` every 5 s. On Docker Desktop that reaches a listener on 127.0.0.1. On Linux, the container reaches the host through the Docker bridge, so set `SYNC_METRICS_HOST=0.0.0.0` (tested on Docker Desktop for Mac only).
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `lockstep_sync_connections` | gauge | — | Open WebSockets |
+| `lockstep_sync_connections_opened_total` | counter | — | WebSockets accepted on a room path |
+| `lockstep_sync_connections_authenticated_total` | counter | — | Of those, how many authenticated. Authenticated ÷ opened is the connection success SLI |
+| `lockstep_sync_rooms` | gauge | — | Rooms in memory |
+| `lockstep_sync_draining` | gauge | — | 1 while draining |
+| `lockstep_sync_messages_received_total`, `lockstep_sync_received_bytes_total` | counter | `type` | Frames and bytes in, by message type. `unparsed`: rejected before decoding (too large, rate-limited, text, malformed) |
+| `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |
+| `lockstep_sync_rejects_total` | counter | `reason` | `malformed`, `unauthenticated`, `forbidden`, `room-not-found`, `too-large`, `unsupported-version`, `rate-limited`, `slow-consumer`, `awareness-rejected` (socket kept), `draining` (upgrade refused) |
+| `lockstep_sync_auth_failures_total` | counter | `reason` | The token check's reason, `wrong-room` or `timeout` |
+| `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. A client's own code outside Lockstep's and the standard ones is `other` |
+| `lockstep_sync_event_loop_lag_{p50,p99,max}_seconds` | gauge | — | Event-loop delay since the **last scrape** (reset on each scrape, so run one scraper) |
+| `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_start_time_seconds` | gauge | — | Process health |
+
+Labels only ever take values from fixed lists. No document ID, user ID or client text becomes a label, so clients can't create series.
+
+Useful queries:
+
+- Message rate by type: `sum by (type) (rate(lockstep_sync_messages_received_total[1m]))`
+- Connection success: `rate(lockstep_sync_connections_authenticated_total[5m]) / rate(lockstep_sync_connections_opened_total[5m])`
+- Rejects: `sum by (reason) (increase(lockstep_sync_rejects_total[5m])) > 0`
+
 ## Restore the database · _not operational yet (M8)_
 
 Neon point-in-time restore, tested once and timed (RTO target: under 1 hour). Record the actual RPO of the chosen plan here.
