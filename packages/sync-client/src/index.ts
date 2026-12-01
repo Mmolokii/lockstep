@@ -8,6 +8,13 @@ export {
   type SyncState,
 } from "./client.ts";
 export {
+  type CloseAction,
+  closeAction,
+  DEFAULT_RECONNECT,
+  type ReconnectOptions,
+  retryDelay,
+} from "./reconnect.ts";
+export {
   type Socket,
   type SocketFactory,
   type SocketHandlers,

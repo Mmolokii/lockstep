@@ -15,7 +15,24 @@ import {
   type SyncClientOptions,
   type SyncState,
 } from "./client.ts";
-import type { SocketHandlers } from "./socket.ts";
+import { browserNetwork, type Network, type SocketHandlers } from "./socket.ts";
+
+/** A network the test switches on and off. */
+class FakeNetwork implements Network {
+  isOnline = true;
+  readonly listeners = new Set<(online: boolean) => void>();
+  online(): boolean {
+    return this.isOnline;
+  }
+  subscribe(onChange: (online: boolean) => void): () => void {
+    this.listeners.add(onChange);
+    return () => this.listeners.delete(onChange);
+  }
+  set(online: boolean): void {
+    this.isOnline = online;
+    for (const l of [...this.listeners]) l(online);
+  }
+}
 
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
 const TOKEN = "header.payload.signature";
@@ -67,6 +84,7 @@ interface Harness {
   /** Applies every update the client has sent that the server hasn't applied yet. */
   serverApply(): void;
   ack(): void;
+  network: FakeNetwork;
 }
 
 function withoutTraceId<T extends { traceId?: unknown }>(options: T): Omit<T, "traceId"> {
@@ -84,7 +102,11 @@ function setup(
   const server = new Y.Doc();
   const sockets: FakeSocket[] = [];
   const applied = new WeakMap<FakeSocket, number>();
+  const network = new FakeNetwork();
   const client = new SyncClient({
+    network,
+    // The top of each backoff window, so delays are exact.
+    random: () => 0.999_999,
     url: "ws://sync.test/",
     docId: DOC,
     doc,
@@ -111,6 +133,7 @@ function setup(
     applied.set(s, updates.length);
   };
   return {
+    network,
     client,
     doc,
     server,
@@ -695,5 +718,276 @@ describe("lifecycle", () => {
     h.doc.transact(() => undefined);
     h.doc.getText("t").insert(0, "");
     expect(h.client.state.pending).toBe(0);
+  });
+});
+
+describe("reconnection (#43)", () => {
+  /** Advances to just before `ms`, checks no new socket, then to `ms` and checks one. */
+  async function expectRetryAt(h: Harness, ms: number): Promise<FakeSocket> {
+    const before = h.sockets.length;
+    await vi.advanceTimersByTimeAsync(ms - 1);
+    expect(h.sockets).toHaveLength(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.sockets).toHaveLength(before + 1);
+    return h.socket();
+  }
+
+  it("backs off with doubling windows up to the cap while connections keep dropping", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    const delays = [499, 999, 1999, 3999, 7999, 15999, 29999, 29999];
+    for (const [i, delay] of delays.entries()) {
+      h.socket().serverClose(1006);
+      expect(h.client.state).toMatchObject({
+        status: "offline",
+        retry: { attempt: i + 1, at: Date.now() + delay },
+      });
+      await expectRetryAt(h, delay);
+      expect(h.client.state).toMatchObject({ status: "connecting", retry: undefined });
+    }
+  });
+
+  it("resets the backoff only once a handshake completes, not when the socket opens", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    h.socket().serverClose(1006);
+    await expectRetryAt(h, 499);
+    // Opened and authenticated, but dropped before the first ack: still failing.
+    h.socket().open();
+    h.socket().deliver({ type: "auth-ok", protocolVersion: 1, role: Role.Editor });
+    h.socket().serverClose(1006);
+    await expectRetryAt(h, 999);
+
+    // A full handshake resets it.
+    const s = h.socket();
+    s.open();
+    s.deliver({ type: "auth-ok", protocolVersion: 1, role: Role.Editor });
+    s.deliver({ type: "sync-step1", stateVector: Y.encodeStateVector(h.server) });
+    h.ack();
+    expect(h.client.state.status).toBe("synced");
+    s.serverClose(1006);
+    await expectRetryAt(h, 499);
+  });
+
+  it("reconnects within the jitter window on 1012 without growing the backoff", async () => {
+    const h = setup();
+    await handshake(h);
+    for (let i = 0; i < 3; i++) {
+      h.socket().serverClose(CloseCode.ServiceRestart, "draining");
+      expect(h.client.state.retry?.attempt).toBe(0);
+      await expectRetryAt(h, 999);
+    }
+    h.socket().serverClose(1006);
+    await expectRetryAt(h, 499);
+  });
+
+  it("waits out the floor on 4429", async () => {
+    const h = setup();
+    await handshake(h);
+    h.socket().serverClose(CloseCode.RateLimited);
+    await expectRetryAt(h, 5499);
+  });
+
+  it("fetches a fresh token after 4401", async () => {
+    let n = 0;
+    const h = setup({ token: () => `token-${++n}` });
+    h.client.connect();
+    await flush();
+    h.socket().open();
+    h.socket().serverClose(CloseCode.InvalidToken, "expired");
+    const s = await expectRetryAt(h, 499);
+    s.open();
+    expect(s.of("auth")[0]?.token).toBe("token-2");
+  });
+
+  it("retries a failed token fetch with backoff", async () => {
+    let fail = true;
+    const h = setup({ token: () => (fail ? Promise.reject(new Error("down")) : "ok") });
+    h.client.connect();
+    await flush();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.client.state.retry?.attempt).toBe(1);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(h.client.state.retry?.attempt).toBe(2);
+    fail = false;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it.each([
+    CloseCode.Normal,
+    CloseCode.MalformedMessage,
+    CloseCode.Forbidden,
+    CloseCode.RoomNotFound,
+    CloseCode.TooLarge,
+    CloseCode.MessageTooBig,
+    CloseCode.UnsupportedVersion,
+  ])("never reconnects after %i", async (code) => {
+    const h = setup();
+    await handshake(h);
+    h.socket().serverClose(code);
+    expect(h.client.state.retry).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // Not even when the network comes back.
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("never reconnects after the client finds a protocol error", async () => {
+    const h = setup();
+    await handshake(h);
+    h.socket().deliverRaw("text");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("stops retrying on disconnect", async () => {
+    const h = setup();
+    await handshake(h);
+    h.socket().serverClose(1006);
+    h.client.disconnect();
+    expect(h.client.state).toMatchObject({ status: "offline", retry: undefined });
+    await vi.advanceTimersByTimeAsync(60_000);
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("connects at once when connect is called during a backoff wait, and resets it", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    for (let i = 0; i < 4; i++) {
+      h.socket().serverClose(1006);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    h.socket().serverClose(1006);
+    expect(h.client.state.retry?.attempt).toBe(5);
+    h.client.connect();
+    await flush();
+    expect(h.sockets).toHaveLength(6);
+    expect(h.client.state.retry).toBeUndefined();
+    h.socket().serverClose(1006);
+    await expectRetryAt(h, 499);
+  });
+
+  it("closes the socket when the browser goes offline, waits, and reconnects at once when it's back", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.doc.getText("t").insert(0, "x");
+    h.network.set(false);
+    expect(s.closed).toEqual({ code: 1000, reason: "network offline" });
+    expect(h.client.state).toMatchObject({
+      status: "offline",
+      networkOnline: false,
+      pending: 1,
+      retry: undefined,
+      lastClose: { code: 1000, reason: "network offline" },
+    });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.sockets).toHaveLength(1);
+
+    h.network.set(true);
+    expect(h.client.state).toMatchObject({ status: "connecting", networkOnline: true });
+    await handshake(h);
+    expect(h.server.getText("t").toString()).toBe("x");
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
+  it("cancels a backoff wait when the browser goes offline, and resets it when it's back", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    for (let i = 0; i < 3; i++) {
+      h.socket().serverClose(1006);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    h.socket().serverClose(1006);
+    h.network.set(false);
+    expect(h.client.state.retry).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.sockets).toHaveLength(4);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(5);
+    h.socket().serverClose(1006);
+    await expectRetryAt(h, 499);
+  });
+
+  it("schedules nothing when a drop arrives while there's no network", async () => {
+    const h = setup();
+    await handshake(h);
+    h.network.isOnline = false; // no event yet
+    h.socket().serverClose(1006);
+    expect(h.client.state.retry).toBeUndefined();
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(2);
+  });
+
+  it("waits for the network before the first connection", async () => {
+    const h = setup();
+    h.network.isOnline = false;
+    h.client.connect();
+    await flush();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.client.state).toMatchObject({ status: "offline", networkOnline: false });
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("ignores network events when not connecting, and after destroy", async () => {
+    const h = setup();
+    h.network.set(false);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.client.state.networkOnline).toBe(true);
+    h.client.destroy();
+    expect(h.network.listeners.size).toBe(0);
+  });
+
+  it("does nothing on an online event while connected", async () => {
+    const h = setup();
+    await handshake(h);
+    h.network.set(true);
+    expect(h.sockets).toHaveLength(1);
+    expect(h.client.state.status).toBe("synced");
+  });
+});
+
+describe("browserNetwork", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads as online, with no events, where there's no window (Node)", () => {
+    expect(browserNetwork.online()).toBe(true);
+    const off = browserNetwork.subscribe(() => undefined);
+    off();
+  });
+
+  it("follows navigator.onLine and the online/offline events", () => {
+    const target = new EventTarget();
+    vi.stubGlobal("navigator", { onLine: false });
+    vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+    vi.stubGlobal("removeEventListener", target.removeEventListener.bind(target));
+    expect(browserNetwork.online()).toBe(false);
+    const seen: boolean[] = [];
+    const off = browserNetwork.subscribe((online) => seen.push(online));
+    target.dispatchEvent(new Event("online"));
+    target.dispatchEvent(new Event("offline"));
+    off();
+    target.dispatchEvent(new Event("online"));
+    expect(seen).toEqual([true, false]);
   });
 });
