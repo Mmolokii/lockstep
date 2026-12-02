@@ -1189,9 +1189,19 @@ describe("demo hooks (#45)", () => {
 
   it("ignores a repeated toggle", async () => {
     const h = setup();
+    // Already off: turning it off again mustn't cut a backoff wait short.
+    h.client.connect();
+    await flush();
+    h.socket().serverClose(1006);
+    h.client.simulateOffline(false);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(h.sockets).toHaveLength(2);
+    h.client.disconnect();
     await handshake(h);
     h.client.simulateOffline(false);
-    expect(h.sockets).toHaveLength(1);
+    expect(h.sockets).toHaveLength(3);
     h.client.simulateOffline(true);
     const count = h.states.length;
     h.client.simulateOffline(true);

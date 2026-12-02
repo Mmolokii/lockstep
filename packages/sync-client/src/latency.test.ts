@@ -42,6 +42,47 @@ describe("DelayLine", () => {
     expect(ran).toEqual([1, 2, 3, 4]);
   });
 
+  it("keeps order when a timer fires late, as on a busy event loop", async () => {
+    const line = new DelayLine();
+    const ran: number[] = [];
+    line.push(100, () => ran.push(1));
+    // The clock passes the first one's due time before its timer has run.
+    vi.setSystemTime(Date.now() + 150);
+    line.push(0, () => ran.push(2));
+    expect(ran).toEqual([]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ran).toEqual([1, 2]);
+  });
+
+  it("runs a callback pushed while draining after the ones before it, with one timer", async () => {
+    const line = new DelayLine();
+    const ran: number[] = [];
+    line.push(100, () => {
+      ran.push(1);
+      line.push(50, () => ran.push(3));
+    });
+    line.push(100, () => ran.push(2));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ran).toEqual([1, 2]);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(ran).toEqual([1, 2, 3]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("stops draining if a callback clears the line", async () => {
+    const line = new DelayLine();
+    const ran: number[] = [];
+    line.push(100, () => {
+      ran.push(1);
+      line.clear();
+    });
+    line.push(100, () => ran.push(2));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ran).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("drops everything on clear", async () => {
     const line = new DelayLine();
     const ran: number[] = [];

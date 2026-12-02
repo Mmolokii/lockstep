@@ -5,33 +5,51 @@ export const MAX_ARTIFICIAL_LATENCY_MS = 2_000;
 
 /**
  * Runs callbacks after a delay, in the order they were pushed, even if the
- * delay shrinks in between: each one is due no earlier than the one before.
- * A real network doesn't reorder a WebSocket's frames, so neither does this.
+ * delay shrinks in between or a timer fires late: one queue, served by one
+ * timer, so order never depends on how timers are scheduled. A real network
+ * doesn't reorder a WebSocket's frames, so neither does this.
  */
 export class DelayLine {
-  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
-  private lastDue = Number.NEGATIVE_INFINITY;
+  private readonly queue: { due: number; run: () => void }[] = [];
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   push(delayMs: number, run: () => void): void {
-    const now = Date.now();
-    const due = Math.max(now + delayMs, this.lastDue);
-    if (due <= now && this.timers.size === 0) {
+    const due = Date.now() + delayMs;
+    if (this.queue.length === 0 && delayMs <= 0) {
       run();
       return;
     }
-    this.lastDue = due;
-    const timer = setTimeout(() => {
-      this.timers.delete(timer);
-      run();
-    }, due - now);
-    this.timers.add(timer);
+    this.queue.push({ due, run });
+    this.arm();
   }
 
   /** Drops everything still waiting. */
   clear(): void {
-    for (const timer of this.timers) clearTimeout(timer);
-    this.timers.clear();
-    this.lastDue = Number.NEGATIVE_INFINITY;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.queue.length = 0;
+  }
+
+  private arm(): void {
+    const head = this.queue[0];
+    if (head === undefined || this.timer !== undefined) return;
+    this.timer = setTimeout(() => this.drain(), Math.max(0, head.due - Date.now()));
+  }
+
+  /** Runs, in order, everything up to and including the first item not yet due. */
+  private drain(): void {
+    this.timer = undefined;
+    const now = Date.now();
+    // The head is due (its timer fired). Items behind it run with it once
+    // they're due too; an item behind a later one waits for it.
+    let item = this.queue.shift();
+    while (item !== undefined) {
+      item.run();
+      const next = this.queue[0];
+      if (next === undefined || next.due > now) break;
+      item = this.queue.shift();
+    }
+    this.arm();
   }
 }
 
