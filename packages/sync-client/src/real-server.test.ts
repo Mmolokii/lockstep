@@ -223,3 +223,45 @@ describe("heartbeat against the real sync server (#44)", () => {
     expect(late.getText("t").toString()).toBe("typed into a dead connection");
   });
 });
+
+describe("demo hooks against the real sync server (#45)", () => {
+  it("holds edits back while simulated offline, and delays them by the added latency", async () => {
+    server = await startSyncServer({ port: 0, verifier });
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const a = client("editor", docA);
+    const b = client("editor", docB);
+    a.connect();
+    b.connect();
+    await Promise.all([until(a, synced), until(b, synced)]);
+    const arrived = (text: string) =>
+      new Promise<number>((resolve) => {
+        const check = () => {
+          if (docB.getText("t").toString() === text) {
+            docB.off("update", check);
+            resolve(Date.now());
+          }
+        };
+        docB.on("update", check);
+        check();
+      });
+
+    a.simulateOffline(true);
+    await until(a, (s) => s.status === "offline");
+    docA.getText("t").insert(0, "held");
+    await new Promise((r) => setTimeout(r, 200));
+    expect(docB.getText("t").toString()).toBe("");
+    a.simulateOffline(false);
+    await arrived("held");
+    await until(a, synced);
+
+    a.setArtificialLatency(250);
+    const sentAt = Date.now();
+    docA.getText("t").insert(4, "!");
+    const at = await arrived("held!");
+    expect(at - sentAt).toBeGreaterThanOrEqual(250);
+    // Synced needs the ack back too: at least one more delay.
+    await until(a, synced);
+    expect(Date.now() - sentAt).toBeGreaterThanOrEqual(500);
+  });
+});

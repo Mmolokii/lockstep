@@ -7,6 +7,7 @@ import {
   Role,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
+import { MAX_ARTIFICIAL_LATENCY_MS, withLatency } from "./latency.ts";
 import {
   type CloseAction,
   closeAction,
@@ -57,6 +58,10 @@ export interface SyncState {
   readonly retry: { readonly attempt: number; readonly at: number } | undefined;
   /** False while the browser reports no network; the client waits for it to come back. */
   readonly networkOnline: boolean;
+  /** True while the demo's "Simulate offline" toggle is on (#45). */
+  readonly simulatedOffline: boolean;
+  /** Added to each frame in each direction by the demo's latency slider (#45). */
+  readonly artificialLatencyMs: number;
 }
 
 export interface SyncClientOptions {
@@ -177,6 +182,7 @@ function hasDeletes(update: Uint8Array): boolean {
  * the close-code table with capped full-jitter backoff, and follows the
  * browser's online/offline events (#43). Once authenticated it pings every
  * 20 s, and a pong missing for 10 s counts as a dead connection (#44).
+ * `simulateOffline` and `setArtificialLatency` are the demo controls (#45).
  */
 export class SyncClient {
   private readonly options: SyncClientOptions;
@@ -204,10 +210,12 @@ export class SyncClient {
   private attempt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private retry: SyncState["retry"];
+  private simulatedOffline = false;
+  private latencyMs = 0;
 
   constructor(options: SyncClientOptions) {
     this.options = options;
-    this.socketFactory = options.socket ?? webSocketFactory;
+    this.socketFactory = withLatency(options.socket ?? webSocketFactory, () => this.latencyMs);
     this.fenceIntervalMs = options.fenceIntervalMs ?? DEFAULT_FENCE_INTERVAL_MS;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
@@ -247,11 +255,54 @@ export class SyncClient {
     if (this.conn !== undefined) return;
     this.attempt = 0;
     this.cancelRetry();
-    if (!this.network.online()) {
+    if (!this.canConnect()) {
       this.emit();
       return;
     }
     this.start();
+  }
+
+  /**
+   * The demo's "Simulate offline" toggle (#45). On: closes the socket and
+   * blocks every reconnect (retries, the online event, `connect()`), while
+   * local edits keep applying and counting as pending. Off: reconnects at
+   * once if the app wants a connection.
+   */
+  simulateOffline(on: boolean): void {
+    if (on === this.simulatedOffline) return;
+    this.simulatedOffline = on;
+    if (on) {
+      this.cancelRetry();
+      const conn = this.conn;
+      if (conn !== undefined) {
+        conn.socket?.close(CloseCode.Normal, "simulated offline");
+        this.lastClose = { code: CloseCode.Normal, reason: "simulated offline" };
+        this.detach(conn);
+      }
+    } else if (this.wanted && this.conn === undefined && this.canConnect()) {
+      this.attempt = 0;
+      this.start();
+      return;
+    }
+    this.emit();
+  }
+
+  /**
+   * The demo's latency slider (#45): delays every frame by `ms` in each
+   * direction, 0 to 2,000. Frames stay in order when it changes. It's
+   * client-side, so it never shows in server metrics: don't benchmark with it.
+   */
+  setArtificialLatency(ms: number): void {
+    if (!Number.isFinite(ms) || ms < 0 || ms > MAX_ARTIFICIAL_LATENCY_MS) {
+      throw new RangeError(`artificial latency must be 0 to ${MAX_ARTIFICIAL_LATENCY_MS} ms`);
+    }
+    this.latencyMs = ms;
+    this.emit();
+  }
+
+  /** Neither the browser nor the demo toggle says we're offline. */
+  private canConnect(): boolean {
+    return this.network.online() && !this.simulatedOffline;
   }
 
   private start(): void {
@@ -561,7 +612,7 @@ export class SyncClient {
   /** Schedules the next attempt by the close-code table's action, unless there's no network. */
   private scheduleRetry(action: Exclude<CloseAction, "stop">): void {
     if (!this.wanted || this.destroyed || this.retryTimer !== undefined) return;
-    if (!this.network.online()) return; // the online event reconnects
+    if (!this.canConnect()) return; // the online event or the toggle reconnects
     const delay = retryDelay(action, this.attempt, this.random, this.reconnectOptions);
     // A drain isn't a failure: the next instance is expected to take us.
     if (action !== "restart") this.attempt++;
@@ -594,7 +645,7 @@ export class SyncClient {
         this.lastClose = { code: CloseCode.Normal, reason: "network offline" };
         this.detach(conn);
       }
-    } else if (this.wanted && this.conn === undefined) {
+    } else if (this.wanted && this.conn === undefined && !this.simulatedOffline) {
       this.cancelRetry();
       this.attempt = 0;
       this.start();
@@ -620,6 +671,8 @@ export class SyncClient {
       docMeta: this.docMeta,
       retry: this.retry,
       networkOnline: this.network.online(),
+      simulatedOffline: this.simulatedOffline,
+      artificialLatencyMs: this.latencyMs,
     };
   }
 
@@ -634,7 +687,9 @@ export class SyncClient {
       next.lastClose === prev.lastClose &&
       next.docMeta === prev.docMeta &&
       next.retry === prev.retry &&
-      next.networkOnline === prev.networkOnline
+      next.networkOnline === prev.networkOnline &&
+      next.simulatedOffline === prev.simulatedOffline &&
+      next.artificialLatencyMs === prev.artificialLatencyMs
     )
       return;
     this.snapshot = next;

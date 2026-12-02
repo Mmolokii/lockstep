@@ -9,6 +9,7 @@ export {
   type SyncClientOptions,
   type SyncState,
 } from "./client.ts";
+export { DelayLine, MAX_ARTIFICIAL_LATENCY_MS, withLatency } from "./latency.ts";
 export {
   type CloseAction,
   closeAction,
