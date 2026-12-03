@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@lockstep/protocol": "workspace:*",
-    "ws": "8.23.0",
+    "ws": "8.23.1",
     "yjs": "13.6.33"
   },
   "devDependencies": {
