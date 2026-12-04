@@ -47,8 +47,8 @@ Every v1 feature: how a user reaches it, how to drive it without a browser, its 
 
 | Feature | How a user reaches it | Drive it | Status | Known traps |
 |---|---|---|---|---|
-| Simulate offline | Devtools panel toggle | `sync-client.simulateOffline()` (#45) | ⚪ M3/M6b | Closes the socket and blocks reconnects; local edits and IndexedDB keep working. |
-| Added-latency slider (0–2,000 ms) | Devtools panel | `sync-client.setArtificialLatency()` (#45) | ⚪ M3/M6b | Applied client-side to both directions. It doesn't change server metrics, so don't benchmark with it on. |
+| Simulate offline | Devtools panel toggle | `sync-client.simulateOffline()` (#45): unit tests, and the real-server test in `packages/sync-client` | 🟡 hook built (#45); the toggle is M6b | Closes the socket and blocks reconnects; local edits and IndexedDB keep working. |
+| Added-latency slider (0–2,000 ms) | Devtools panel | `sync-client.setArtificialLatency()` (#45): unit tests, and the real-server test in `packages/sync-client` | 🟡 hook built (#45); the slider is M6b | Applied client-side to both directions, frames kept in order. At the 2,000 ms maximum a heartbeat round trip is 4 s, inside its 10 s timeout. It doesn't change server metrics, so don't benchmark with it on. |
 | Sync devtools panel | Keyboard shortcut | e2e *(M6b)* | ⚪ M6b | Shows message types and sizes, **never contents**. |
 
 ## Operations

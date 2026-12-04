@@ -1118,3 +1118,146 @@ describe("heartbeat (#44)", () => {
     expect(s.closed?.reason).toBe("heartbeat timeout");
   });
 });
+
+describe("demo hooks (#45)", () => {
+  it("simulateOffline closes the socket, blocks every reconnect, and reconnects when turned off", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.client.simulateOffline(true);
+    expect(s.closed).toEqual({ code: 1000, reason: "simulated offline" });
+    expect(h.client.state).toMatchObject({
+      status: "offline",
+      simulatedOffline: true,
+      retry: undefined,
+      lastClose: { code: 1000, reason: "simulated offline" },
+    });
+
+    // Local edits keep applying and count as pending.
+    h.doc.getText("t").insert(0, "while offline");
+    expect(h.client.state.pending).toBe(1);
+    // No retry, online event or connect() gets through.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    h.network.set(false);
+    h.network.set(true);
+    h.client.connect();
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+
+    h.client.simulateOffline(false);
+    expect(h.client.state).toMatchObject({ status: "connecting", simulatedOffline: false });
+    await handshake(h);
+    expect(h.server.getText("t").toString()).toBe("while offline");
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
+  it("cancels a backoff wait, and turning it off resets the backoff", async () => {
+    const h = setup();
+    h.client.connect();
+    await flush();
+    for (let i = 0; i < 3; i++) {
+      h.socket().serverClose(1006);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    h.socket().serverClose(1006);
+    h.client.simulateOffline(true);
+    expect(h.client.state.retry).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+    h.client.simulateOffline(false);
+    await flush();
+    expect(h.sockets).toHaveLength(5);
+    h.socket().serverClose(1006);
+    expect(h.client.state.retry?.attempt).toBe(1);
+  });
+
+  it("turning it off connects only if the app wants a connection and the browser has a network", async () => {
+    const h = setup();
+    h.client.simulateOffline(true);
+    h.client.simulateOffline(false);
+    await flush();
+    expect(h.sockets).toHaveLength(0);
+
+    h.client.simulateOffline(true);
+    h.client.connect();
+    h.network.isOnline = false;
+    h.client.simulateOffline(false);
+    await flush();
+    expect(h.sockets).toHaveLength(0);
+    h.network.set(true);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("ignores a repeated toggle", async () => {
+    const h = setup();
+    // Already off: turning it off again mustn't cut a backoff wait short.
+    h.client.connect();
+    await flush();
+    h.socket().serverClose(1006);
+    h.client.simulateOffline(false);
+    await flush();
+    expect(h.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(499);
+    expect(h.sockets).toHaveLength(2);
+    h.client.disconnect();
+    await handshake(h);
+    h.client.simulateOffline(false);
+    expect(h.sockets).toHaveLength(3);
+    h.client.simulateOffline(true);
+    const count = h.states.length;
+    h.client.simulateOffline(true);
+    expect(h.states).toHaveLength(count);
+  });
+
+  it("accepts latency from 0 to 2,000 ms and refuses anything else", () => {
+    const h = setup();
+    for (const bad of [-1, 2001, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => h.client.setArtificialLatency(bad)).toThrow(RangeError);
+    }
+    h.client.setArtificialLatency(2000);
+    expect(h.client.state.artificialLatencyMs).toBe(2000);
+    h.client.setArtificialLatency(0);
+    expect(h.client.state.artificialLatencyMs).toBe(0);
+  });
+
+  it("delays frames both ways, so synced arrives a round trip later, and keeps them in order", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.client.setArtificialLatency(300);
+    h.doc.getText("t").insert(0, "a");
+    expect(s.of("sync-update")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(s.of("sync-update")).toHaveLength(1);
+
+    h.ack();
+    expect(h.client.state.status).toBe("syncing");
+    await vi.advanceTimersByTimeAsync(299);
+    expect(h.client.state.status).toBe("syncing");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.client.state.status).toBe("synced");
+
+    // Turning latency down doesn't let a later edit overtake an earlier one.
+    h.client.setArtificialLatency(2000);
+    h.doc.getText("t").insert(1, "b");
+    h.client.setArtificialLatency(0);
+    h.doc.getText("t").insert(2, "c");
+    expect(s.of("sync-update")).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    h.ack();
+    expect(h.server.getText("t").toString()).toBe("abc");
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
+  it("keeps the heartbeat alive at the slider's maximum", async () => {
+    const h = setup();
+    const s = await handshake(h);
+    h.client.setArtificialLatency(2000);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(DEFAULT_HEARTBEAT_INTERVAL_MS + 2000);
+      const ping = s.of("ping").at(-1);
+      s.deliver({ type: "pong", nonce: ping?.nonce ?? -1 });
+    }
+    await vi.advanceTimersByTimeAsync(DEFAULT_HEARTBEAT_TIMEOUT_MS);
+    expect(s.closed).toBeUndefined();
+    expect(h.client.state.status).toBe("synced");
+  });
+});
