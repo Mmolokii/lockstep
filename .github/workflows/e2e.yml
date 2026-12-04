@@ -1,9 +1,10 @@
 name: E2E
 
 # Playwright suite on Chromium, Firefox and WebKit against the production
-# build and the docker compose stack. Today: the shell, the editor, local
-# persistence, cross-tab sync, route budgets and the M2 exit test. Later:
-# 2-3 concurrent editors through the server, offline merge, viewer read-only.
+# build, a real sync server and the docker compose stack. Today: the shell,
+# the editor, local persistence, cross-tab sync, two browsers editing through
+# the sync server, route budgets and the M2 exit test. Later: offline merge,
+# viewer read-only.
 # Local: pnpm infra:up && pnpm test:e2e
 
 on:
