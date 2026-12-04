@@ -12,7 +12,7 @@
   "scripts": {
     "build": "node build.ts",
     "start": "node dist/main.js",
-    "dev": "node src/main.ts",
+    "dev": "node --env-file-if-exists=../../.env src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

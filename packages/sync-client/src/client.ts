@@ -22,6 +22,7 @@ import {
   type SocketFactory,
   webSocketFactory,
 } from "./socket.ts";
+import { uuidV4 } from "./uuid.ts";
 
 /**
  * - `connecting`: opening the socket or authenticating.
@@ -364,7 +365,7 @@ export class SyncClient {
       open: () => {
         if (this.conn !== conn) return;
         conn.stage = "authenticating";
-        const traceId = this.options.traceId?.() ?? globalThis.crypto.randomUUID();
+        const traceId = this.options.traceId?.() ?? uuidV4();
         this.send(conn, { type: "auth", protocolVersion: PROTOCOL_VERSION, token, traceId });
         this.emit();
       },

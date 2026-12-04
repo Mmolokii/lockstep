@@ -25,7 +25,13 @@
       "path": "/scratch",
       "ready": ".cm-content",
       "maxKB": 350,
-      "basis": "328.9 KB measured in Chromium (Apple M4): shell, editor, Yjs, y-indexeddb and the TypeScript grammar. 350 KB is the ADR 0004 editor basis."
+      "basis": "330.8 KB measured in Chromium (Apple M4) at #46 (328.9 KB before it): shell, editor, Yjs, y-indexeddb and the TypeScript grammar. 350 KB is the ADR 0004 editor basis."
+    },
+    {
+      "path": "/scratch?doc=00000000-0000-4000-8000-000000000000",
+      "ready": "output:text-is(\"Synced\")",
+      "maxKB": 350,
+      "basis": "335.8 KB measured in Chromium (Apple M4) at #46: /scratch plus the sync client, which loads only in a shared room (/scratch alone measured 330.8 KB in the same run). Same ADR 0004 editor basis as /scratch."
     }
   ]
 }
