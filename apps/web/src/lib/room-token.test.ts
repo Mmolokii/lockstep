@@ -40,11 +40,12 @@ describe("issuerFromEnv", () => {
     expect(() => issuerFromEnv({ ...ENV, ROOM_TOKEN_PRIVATE_KEY: "bm90IGEga2V5" })).toThrow(
       /base64 PKCS#8/,
     );
-    const rsa = generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey;
+    // Any key that isn't Ed25519 is refused; P-256 stands in for "the wrong type".
+    const p256 = generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey;
     expect(() =>
       issuerFromEnv({
         ...ENV,
-        ROOM_TOKEN_PRIVATE_KEY: rsa.export({ type: "pkcs8", format: "der" }).toString("base64"),
+        ROOM_TOKEN_PRIVATE_KEY: p256.export({ type: "pkcs8", format: "der" }).toString("base64"),
       }),
     ).toThrow(/Ed25519/);
   });

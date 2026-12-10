@@ -9,7 +9,7 @@
 // use these keys anywhere but local development.
 
 import { generateKeyPairSync } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, ftruncateSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 const KEYS = ["ROOM_TOKEN_KID", "ROOM_TOKEN_PRIVATE_KEY", "ROOM_TOKEN_PUBLIC_KEYS"];
@@ -45,14 +45,19 @@ export function withKeys(existing, lines, force) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const path = join(import.meta.dirname, "..", ".env");
-  const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
+  // One open file for the read and the write, so nothing can swap the file
+  // between them. Created 0600 when missing: it holds a private key.
+  const fd = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o600);
   try {
-    writeFileSync(path, withKeys(existing, keyLines(), process.argv.includes("--force")), {
-      mode: 0o600,
-    });
+    const text = withKeys(readFileSync(fd, "utf8"), keyLines(), process.argv.includes("--force"));
+    ftruncateSync(fd, 0);
+    writeSync(fd, text, 0);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
-    process.exit(1);
+    process.exitCode = 1;
+  } finally {
+    closeSync(fd);
   }
+  if (process.exitCode === 1) process.exit(1);
   console.log("Wrote room-token keys to .env");
 }
