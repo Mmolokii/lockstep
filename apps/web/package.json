@@ -23,11 +23,11 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
-    "@types/node": "^24.19.3",
+    "@types/node": "^24.19.4",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitest/coverage-v8": "5.1.2",
-    "fake-indexeddb": "6.2.8",
+    "fake-indexeddb": "6.2.9",
     "happy-dom": "21.0.4",
     "tailwindcss": "4.3.5",
     "typescript": "7.0.2",
