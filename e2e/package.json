@@ -10,8 +10,8 @@
     "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
-    "@types/node": "^24.19.3",
+    "@playwright/test": "1.65.2",
+    "@types/node": "^24.19.4",
     "typescript": "7.0.2"
   }
 }

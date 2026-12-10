@@ -34,7 +34,7 @@
     "y-codemirror.next": "0.3.6"
   },
   "devDependencies": {
-    "@types/node": "^24.19.3",
+    "@types/node": "^24.19.4",
     "@vitest/coverage-v8": "5.1.2",
     "happy-dom": "21.0.4",
     "typescript": "7.0.2",
