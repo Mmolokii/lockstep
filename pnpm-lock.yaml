@@ -451,6 +451,15 @@ importers:
 
   verify:
     devDependencies:
+      '@lockstep/protocol':
+        specifier: workspace:*
+        version: link:../packages/protocol
+      '@lockstep/sync':
+        specifier: workspace:*
+        version: link:../apps/sync
+      '@lockstep/sync-client':
+        specifier: workspace:*
+        version: link:../packages/sync-client
       '@types/node':
         specifier: ^24.19.3
         version: 24.19.3
@@ -463,6 +472,9 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.3)(@vitest/coverage-v8@5.1.2)(happy-dom@21.0.4)(vite@8.3.8(@types/node@24.19.3)(esbuild@0.28.2)(jiti@2.7.0))
+      yjs:
+        specifier: 13.6.33
+        version: 13.6.33
 
 packages:
 
