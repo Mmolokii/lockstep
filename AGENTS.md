@@ -65,7 +65,7 @@ Run one package's tests with `pnpm --filter @lockstep/<name> test`. Test files a
 | `sync-two-clients` | Two clients, concurrent same-line edits, identical state |
 | `offline-merge` | Offline edits merge cleanly on reconnect |
 | `viewer-rejected` | A viewer's raw edit closes with 4403 *(pending: #103)* |
-| `malformed-message` | Fuzzed frames never crash the server *(pending: #102)* |
+| `malformed-message` | Fuzzed frames never crash the server |
 | `smoke` | Deployed environment answers end to end *(pending: #52)* |
 | `all` | Every active scenario |
 | `--seed <n>` | Replay a scenario run with the same random choices (the seed is printed on every run) |
