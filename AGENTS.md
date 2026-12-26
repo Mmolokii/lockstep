@@ -44,6 +44,7 @@ pnpm verify doctor
 | Pipeline contract | `pnpm check:contract` |
 | Turborepo graph, ci:local parser, migration and workflow rules | `pnpm check:pipeline` |
 | Bundle budgets (after build) | `pnpm check:budgets` |
+| Production sync image: build, run, scrape, drain (needs Docker) | `pnpm check:image` |
 | Migration safety | `pnpm check:migrations --base origin/main` |
 | Security checks (audit + authorisation scenario) | `pnpm security:local` |
 | **The whole CI gate, locally** | `pnpm ci:local` |

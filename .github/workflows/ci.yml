@@ -94,3 +94,6 @@ jobs:
 
       - name: Bundle-size budgets
         run: pnpm check:budgets
+
+      - name: Sync image builds, runs non-root, is scraped and drains
+        run: pnpm check:image
