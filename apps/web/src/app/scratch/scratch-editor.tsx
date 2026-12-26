@@ -1,26 +1,40 @@
 "use client";
 
 import type { Editor, Theme } from "@lockstep/editor";
+import type { SyncClient } from "@lockstep/sync-client";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { openLocalDoc } from "../../lib/local-doc.ts";
+import { fetchRoomToken, statusLabel } from "../../lib/room.ts";
+import { uuidV4 } from "../../lib/uuid.ts";
 
 const DOC_NAME = "scratch";
 const FILENAME = "scratch.ts";
 
-export function ScratchEditor() {
+/** A shared room: its document ID and the sync server to reach it on. */
+export interface Room {
+  docId: string;
+  syncUrl: string;
+}
+
+export function ScratchEditor({ room }: { room?: Room | undefined }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor | null>(null);
   const [theme, setTheme] = useState<Theme>("light");
   const [ready, setReady] = useState(false);
+  const [status, setStatus] = useState<string | undefined>(room ? "Connecting" : undefined);
+  const router = useRouter();
 
   useEffect(() => {
     const parent = host.current;
     if (!parent) return;
-    const local = openLocalDoc(DOC_NAME);
+    // A room keeps its own local copy, so it works offline and across tabs too.
+    const local = openLocalDoc(room ? `room:${room.docId}` : DOC_NAME);
     const initialTheme: Theme = matchMedia("(prefers-color-scheme: dark)").matches
       ? "dark"
       : "light";
     let cancelled = false;
+    let client: SyncClient | undefined;
 
     // The editor is loaded on demand so the rest of the app doesn't ship it.
     Promise.all([import("@lockstep/editor"), local.whenLoaded]).then(([{ createEditor }]) => {
@@ -36,13 +50,32 @@ export function ScratchEditor() {
       setReady(true);
     });
 
+    // In a room, the sync client loads after the stored state (so what's in
+    // IndexedDB counts as pending until the server acknowledges it), and
+    // only here: plain /scratch never downloads it.
+    if (room) {
+      Promise.all([import("@lockstep/sync-client"), local.whenLoaded]).then(([{ SyncClient }]) => {
+        if (cancelled) return;
+        client = new SyncClient({
+          url: room.syncUrl,
+          docId: room.docId,
+          doc: local.doc,
+          token: () => fetchRoomToken(room.docId),
+        });
+        client.subscribe((state) => setStatus(statusLabel(state)));
+        setStatus(statusLabel(client.state));
+        client.connect();
+      });
+    }
+
     return () => {
       cancelled = true;
+      client?.destroy();
       editor.current?.destroy();
       editor.current = null;
       void local.destroy();
     };
-  }, []);
+  }, [room]);
 
   const toggleTheme = () => {
     const next: Theme = theme === "dark" ? "light" : "dark";
@@ -54,6 +87,20 @@ export function ScratchEditor() {
     <section className="flex min-h-0 flex-1 flex-col gap-2" aria-label="Editor">
       <div className="flex items-center justify-between text-sm">
         <span className="font-mono text-neutral-600 dark:text-neutral-400">{FILENAME}</span>
+        {status !== undefined && (
+          <output aria-live="polite" className="text-neutral-600 dark:text-neutral-400">
+            {status}
+          </output>
+        )}
+        {room === undefined && (
+          <button
+            type="button"
+            onClick={() => router.push(`/scratch?doc=${uuidV4()}`)}
+            className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+          >
+            New shared document
+          </button>
+        )}
         <button
           type="button"
           onClick={toggleTheme}

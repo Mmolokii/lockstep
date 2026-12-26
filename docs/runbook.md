@@ -31,6 +31,32 @@ docker compose -f infra/docker-compose.yml down --volumes
 | http://localhost:3001 | Grafana | admin / admin (local only) |
 | http://localhost:9090 | Prometheus | — |
 
+## Edit together through the sync server · _local and LAN only until M5 (#46, #149)_
+
+Shared rooms at `/scratch?doc=<uuid>` sync through the sync server. Until sign-in lands (M5), the web app hands an editor token to anyone who asks, so this is for local and LAN testing only.
+
+**One machine**: write a local key pair to `.env`, then add these two lines to `.env`: `LOCKSTEP_ANONYMOUS_TOKENS=1` and `SYNC_PUBLIC_URL=ws://127.0.0.1:4444`.
+
+```bash
+pnpm keys:dev
+```
+
+```bash
+pnpm --filter @lockstep/sync dev
+```
+
+```bash
+pnpm --filter @lockstep/web build && pnpm --filter @lockstep/web start
+```
+
+Open http://127.0.0.1:3000/scratch, press **New shared document**, and open that URL in another browser or a private window. The header reads **Synced** once the server has acknowledged every local edit.
+
+**Two machines on one network**: run both servers on one machine (the host), and find its address with `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux). In `.env`, set `SYNC_HOST=0.0.0.0` and `SYNC_PUBLIC_URL=ws://<host-ip>:4444`, then rebuild the web app (the CSP's `connect-src` is fixed at build time) and start both servers as above. On each machine, open `http://<host-ip>:3000/scratch?doc=<uuid>` using the same link. Your firewall must allow incoming connections on ports 3000 and 4444.
+
+- Over plain http on a LAN address the page isn't a secure context. Editing, IndexedDB and sync all work there. Chromium logs that it ignored `Cross-Origin-Opener-Policy`, which it only applies over HTTPS or on localhost; that's expected.
+- **Room not found** or **Sync error** in the header usually means the two servers have different keys: rerun `pnpm keys:dev --force` and restart both.
+- If the page says shared rooms are off, `LOCKSTEP_ANONYMOUS_TOKENS=1` isn't set for the web server.
+
 ## CI failed on my PR
 
 1. Find the failing step's name in the PR checks. Every `ci.yml` step is a single `pnpm` command.

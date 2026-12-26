@@ -20,6 +20,7 @@
     "check:pipeline": "node --test scripts/*.test.mjs",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d --wait",
     "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "keys:dev": "node scripts/dev-keys.mjs",
     "verify": "node verify/src/cli.ts",
     "test:property": "turbo run test:property",
     "test:fuzz": "turbo run test:fuzz",

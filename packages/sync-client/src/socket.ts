@@ -28,7 +28,9 @@ export const webSocketFactory: SocketFactory = (url, handlers) => {
     );
   ws.onclose = (event) => handlers.close(event.code, event.reason);
   return {
-    send: (frame) => ws.send(frame),
+    // The DOM's send takes ArrayBuffer-backed views only. Every frame comes
+    // from the protocol encoder, which never allocates a SharedArrayBuffer.
+    send: (frame) => ws.send(frame as Uint8Array<ArrayBuffer>),
     close: (code, reason) => ws.close(code, reason),
   };
 };
