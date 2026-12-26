@@ -74,6 +74,35 @@ services:
       timeout: 3s
       retries: 20
 
+  # The production sync image, only started on request: `pnpm sync:up`, or
+  # `pnpm check:image`. For daily work run it from source on the host instead;
+  # both use port 4444, so only one can run at a time.
+  sync:
+    profiles: ["sync"]
+    image: lockstep-sync
+    build:
+      context: ..
+      dockerfile: apps/sync/Dockerfile
+    environment:
+      # Public keys only: the private key must never reach this container.
+      # Empty is allowed here (compose reads this even when sync isn't started);
+      # the server itself refuses to start without keys.
+      ROOM_TOKEN_PUBLIC_KEYS: ${ROOM_TOKEN_PUBLIC_KEYS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      # 9464 (metrics) isn't published: Prometheus reaches it on the compose network.
+      - "127.0.0.1:4444:4444"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Longer than SYNC_DRAIN_BUDGET_MS (4 s), so a drain is never cut short.
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4444/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
 volumes:
   postgres-data:
   redis-data:

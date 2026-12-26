@@ -1,0 +1,18 @@
+# Ignore everything, then allow only what apps/sync/Dockerfile copies. A new
+# secret or build output can't reach the build context by accident.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps
+apps/*
+!apps/sync
+!packages
+packages/*
+!packages/protocol
+**/node_modules
+**/dist
+**/coverage
+**/.turbo
+**/.env*
