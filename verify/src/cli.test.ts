@@ -3,6 +3,7 @@ import { createServer } from "node:net";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "./config.ts";
 import { type CommandRunner, doctor } from "./doctor.ts";
+import { scenarios } from "./scenarios.ts";
 
 const ROOT = new URL("../..", import.meta.url).pathname;
 // Unit tests never shell out to real pnpm or Docker: `docker info` alone can take seconds on CI runners.
@@ -30,11 +31,18 @@ describe("verify CLI exit codes", () => {
     expect(r.stdout).toContain("PENDING viewer-rejected (exit 2)");
   });
 
-  it("all exits 0 when nothing active fails, and counts pending scenarios", () => {
+  it("all accounts for every scenario, and exits 1 only if an active one failed", () => {
+    // Active scenarios need Postgres and Redis up, which unit tests can't assume;
+    // `pnpm verify all` in ci.yml is what requires them to pass.
     const r = cli("all");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toMatch(/0 failed, 5 pending/);
-  });
+    const [, passed, failed, pending] = (
+      /verify all: (\d+) passed, (\d+) failed, (\d+) pending/.exec(r.stdout) ?? []
+    ).map(Number);
+    const active = scenarios.filter((s) => s.status === "active").length;
+    expect((passed ?? 0) + (failed ?? 0)).toBe(active);
+    expect(pending).toBe(scenarios.length - active);
+    expect(r.status).toBe(failed === 0 ? 0 : 1);
+  }, 60_000);
 
   it("--allow-pending turns pending into exit 0 with a visible notice", () => {
     const r = cli("viewer-rejected", "--allow-pending");
