@@ -35,7 +35,7 @@
 
 ## Document model
 
-- One **Y.Doc per file** (a `Y.Text`), plus one **project Y.Doc** holding the file tree as a `Y.Map` of path to metadata.
+- One **Y.Doc per file** (a `Y.Text`), plus one **project Y.Doc** holding the file tree as a `Y.Map` of node ID to metadata ([ADR 0011](docs/adr/0011-file-tree-conflict-rules.md)).
 - Why per file: a room only loads what someone has open, so memory per room stays bounded. The cost is that changes across several files aren't atomic. See [ADR 0005](docs/adr/0005-one-ydoc-per-file-plus-tree-doc.md).
 
 ## The life of a keystroke (_planned_, filled in as M2–M7 land)
