@@ -62,7 +62,7 @@ Run one package's tests with `pnpm --filter @lockstep/<name> test`. Test files a
 |---|---|
 | `doctor` | Environment check |
 | `list` | Every scenario, its status and tracking issue |
-| `sync-two-clients` | Two clients, concurrent same-line edits, identical state *(pending: #100)* |
+| `sync-two-clients` | Two clients, concurrent same-line edits, identical state |
 | `offline-merge` | Offline edits merge cleanly on reconnect *(pending: #101)* |
 | `viewer-rejected` | A viewer's raw edit closes with 4403 *(pending: #103)* |
 | `malformed-message` | Fuzzed frames never crash the server *(pending: #102)* |
