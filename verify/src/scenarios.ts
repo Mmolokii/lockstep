@@ -1,5 +1,6 @@
 import type { Config } from "./config.ts";
 import type { Check } from "./report.ts";
+import { offlineMerge } from "./scenarios/offline-merge.ts";
 import { syncTwoClients } from "./scenarios/sync-two-clients.ts";
 import type { Teardown } from "./teardown.ts";
 
@@ -78,7 +79,8 @@ export const scenarios: readonly Scenario[] = [
     ],
     requires: ["apps/sync", "packages/sync-client", "packages/protocol"],
     issue: 101,
-    status: "pending",
+    status: "active",
+    run: offlineMerge,
   },
   {
     name: "viewer-rejected",
