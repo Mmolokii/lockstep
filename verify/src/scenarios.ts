@@ -1,5 +1,7 @@
 import type { Config } from "./config.ts";
 import type { Check } from "./report.ts";
+import { offlineMerge } from "./scenarios/offline-merge.ts";
+import { syncTwoClients } from "./scenarios/sync-two-clients.ts";
 import type { Teardown } from "./teardown.ts";
 
 /**
@@ -54,15 +56,16 @@ export const scenarios: readonly Scenario[] = [
     name: "sync-two-clients",
     summary: "Two scripted clients edit the same line concurrently and converge",
     asserts: [
-      "A real sync server starts on SYNC_PORT and reports ready",
+      "A real sync server process starts on a free port and reports ready",
       "Clients A and B connect to the same room and complete the two-step sync",
-      "A and B insert different text at the same position of the same line, concurrently",
+      "A and B insert different text at the same position of the same line, and each sends its edit before the other's arrives",
       "Both clients end with byte-identical document state",
       "Each client receives an `ack` whose state vector covers its own updates",
     ],
     requires: ["apps/sync", "packages/sync-client", "packages/protocol"],
     issue: 100,
-    status: "pending",
+    status: "active",
+    run: syncTwoClients,
   },
   {
     name: "offline-merge",
@@ -76,7 +79,8 @@ export const scenarios: readonly Scenario[] = [
     ],
     requires: ["apps/sync", "packages/sync-client", "packages/protocol"],
     issue: 101,
-    status: "pending",
+    status: "active",
+    run: offlineMerge,
   },
   {
     name: "viewer-rejected",
