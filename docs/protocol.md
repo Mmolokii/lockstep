@@ -176,7 +176,7 @@ Stable, and never renumbered. Defined in `packages/protocol/src/close-codes.ts`.
 | 1000 | Normal | Normal close | Don't reconnect |
 | 1009 | (from `ws`) | A frame beyond the transport's hard cap | Treat as 4413 |
 | **1012** | ServiceRestart | Server draining (deploy or shutdown) | **Reconnect at once, with jitter** |
-| 1013 | TryAgainLater | Slow consumer: send buffer over its limit | Reconnect with backoff |
+| 1013 | TryAgainLater | Slow consumer: send buffer over its limit. Or the document couldn't be loaded, or took longer than `SYNC_LOAD_TIMEOUT_MS` | Reconnect with backoff |
 | **4400** | MalformedMessage | Decode error, text frame, server-only type, second `auth`, or bad update | **Don't reconnect; report a bug** |
 | 4401 | InvalidToken | Missing, expired or invalid token, auth timeout, or a message before `auth-ok` | Refresh the token, then reconnect |
 | **4403** | Forbidden | Wrong room for the token, a viewer edit, or revoked access | **Don't reconnect; show "access removed"** |
@@ -212,6 +212,8 @@ The defaults are design choices, to be checked by the M7 load test. Enforcement 
 | Slow consumer | `SYNC_MAX_BUFFERED_BYTES` | 8 MiB | 1013 |
 
 Edits are saved in batches ([RFC 0002](rfcs/0002-persistence.md)): `SYNC_FLUSH_INTERVAL_MS` (500 ms) after the first unsaved one, or at once when `SYNC_FLUSH_MAX_BYTES` (64 KiB) are waiting.
+
+The first client in a room waits for `auth-ok` while the server loads the document. After `SYNC_LOAD_TIMEOUT_MS` (5 s) it's closed with 1013. Nothing but `auth` may be sent before `auth-ok`, so frames sent while waiting close with 4401.
 
 **How each limit is measured** (implemented in #35):
 - **Message size** is the frame's byte length. It's checked before decoding, so an oversized frame costs no parsing.

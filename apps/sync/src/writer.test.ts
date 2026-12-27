@@ -24,6 +24,7 @@ function setup(options: Partial<WriterOptions> = {}) {
     docId: "d",
     doc,
     store,
+    epoch: 7,
     flushIntervalMs: 500,
     flushMaxBytes: 1000,
     log: { ...silentLogger, warn: record, info: record },
@@ -54,6 +55,7 @@ describe("RoomWriter", () => {
     expect(store.held).toHaveLength(0);
     expect([writer.newest, writer.stored]).toEqual([1, 0]);
     await vi.advanceTimersByTimeAsync(1);
+    expect(store.only.epoch).toBe(7);
     await store.only.commit();
     expect(commits).toEqual([1]);
     expect([writer.newest, writer.stored]).toEqual([1, 1]);
@@ -128,17 +130,6 @@ describe("RoomWriter", () => {
     ]);
     expect(logged[0]?.fields).toMatchObject({ attempt: 1, error: "ECONNREFUSED" });
     expect(JSON.stringify(logged)).not.toContain("secret-text");
-    expect(store.epoch).toBe(1);
-  });
-
-  it("retries a failed claim", async () => {
-    const { store, commits, type } = setup();
-    const claim = vi.spyOn(store, "claim").mockRejectedValueOnce(new Error("down"));
-    store.auto = true;
-    type("a");
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(claim).toHaveBeenCalledTimes(2);
-    expect(commits).toEqual([1]);
   });
 
   it.each(["superseded", "deleted"] as const)("stops for good when %s", async (kind) => {

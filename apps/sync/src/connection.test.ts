@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
+import { type Logger, silentLogger } from "./log.ts";
 import { RoomRegistry } from "./room.ts";
 import { HeldStore } from "./testing/held-store.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
@@ -60,6 +61,7 @@ function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
     authTimeoutMs: 5000,
     maxMessageBytes: 4096,
     maxBufferedBytes: 10_000,
+    loadTimeoutMs: 5000,
     ratePerSecond: 1000,
     rateBurst: 1000,
     ...limits,
@@ -768,10 +770,19 @@ describe("backpressure (#36)", () => {
 
 describe("with storage (RFC 0002)", () => {
   let store: HeldStore;
-  beforeEach(() => {
+  const registry = (log?: Logger) =>
+    new RoomRegistry(100_000, {
+      store,
+      flushIntervalMs: 500,
+      flushMaxBytes: 50_000,
+      ...(log && { log }),
+    });
+  beforeEach(async () => {
     vi.useFakeTimers();
     store = new HeldStore();
-    rooms = new RoomRegistry(100_000, { store, flushIntervalMs: 500, flushMaxBytes: 50_000 });
+    rooms = registry();
+    // Loaded up front, so `opened` works at once. Loading has its own tests below.
+    await rooms.open(DOC);
   });
 
   const acks = (c: ReturnType<typeof opened>) => c.peer.sent.filter((m) => m.type === "ack");
@@ -886,7 +897,128 @@ describe("with storage (RFC 0002)", () => {
       expect([a.peer.closedWith?.code, b.peer.closedWith?.code]).toEqual([code, code]);
       expect(acks(a)).toEqual([]);
       expect(rooms.count).toBe(0);
-      expect(rooms.get(DOC)).not.toBe(room);
+      expect(await rooms.open(DOC)).not.toBe(room);
     },
   );
+
+  describe("loading the document", () => {
+    let release: () => void;
+    let logged: { msg: string; fields: unknown }[];
+    beforeEach(() => {
+      store.loadGate = new Promise((resolve) => {
+        release = resolve;
+      });
+      logged = [];
+      const record = (msg: string, fields?: object) => void logged.push({ msg, fields });
+      rooms = registry({ ...silentLogger, info: record, warn: record, error: record });
+    });
+    const settle = () => vi.advanceTimersByTimeAsync(0);
+    const joining = (role: TokenRole = "editor") => {
+      const c = connect();
+      c.receive(auth(tokenFor(keys, DOC, role)));
+      return c;
+    };
+
+    it("sends nothing until the document is loaded, and everyone waiting shares one load", async () => {
+      store.committed.push(insertUpdate("saved"));
+      const before = store.epoch;
+      const [a, b] = [joining(), joining("viewer")];
+      await settle();
+      expect([a.peer.sent, b.peer.sent]).toEqual([[], []]);
+      release();
+      await settle();
+      expect(a.peer.types()).toEqual(["auth-ok", "sync-step1"]);
+      expect(b.peer.types()).toEqual(["auth-ok", "sync-step1"]);
+      expect(store.epoch).toBe(before + 1);
+      const room = rooms.get(DOC);
+      expect(room.size).toBe(2);
+      expect(room.doc.getText("content").toString()).toBe("saved");
+      expect(logged).toEqual([
+        {
+          msg: "room.loaded",
+          fields: expect.objectContaining({ docId: DOC, lastSeq: 1, rows: 1 }),
+        },
+      ]);
+      // Loading isn't an edit: nothing is written back, and an ack covers what was loaded.
+      a.receive({ type: "sync-step2", update: EMPTY_UPDATE });
+      expect(acks(a)).toEqual([{ type: "ack", stateVector: Y.encodeStateVector(room.doc) }]);
+      await flush();
+      expect(store.held).toHaveLength(0);
+    });
+
+    it("closes with 1013 after the timeout, but keeps the load for the next attempt", async () => {
+      const slow = joining();
+      const before = store.epoch;
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(slow.peer.closedWith).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(slow.peer.closedWith).toEqual({
+        code: CloseCode.TryAgainLater,
+        reason: "document load timed out",
+      });
+      const retry = joining();
+      release();
+      await settle();
+      expect(retry.connection.isOpen).toBe(true);
+      expect(slow.connection.isOpen).toBe(false);
+      expect(rooms.get(DOC).size).toBe(1);
+      expect(store.epoch).toBe(before);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("closes with 1013 when storage fails, and tries again for the next client", async () => {
+      release();
+      const error = Object.assign(new Error("secret-text"), { code: "ECONNREFUSED" });
+      vi.spyOn(store, "load").mockRejectedValueOnce(error);
+      const c = joining();
+      await settle();
+      expect(c.peer.closedWith).toEqual({
+        code: CloseCode.TryAgainLater,
+        reason: "document unavailable",
+      });
+      expect(logged).toEqual([
+        { msg: "room.load_failed", fields: { docId: DOC, error: "ECONNREFUSED" } },
+      ]);
+      const again = joining();
+      await settle();
+      expect(again.connection.isOpen).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("refuses a damaged document and logs an error, without opening an empty one", async () => {
+      release();
+      store.committed.push(new Uint8Array([9, 9, 9]));
+      const c = joining();
+      await settle();
+      expect(c.peer.closedWith?.code).toBe(CloseCode.TryAgainLater);
+      expect(rooms.count).toBe(0);
+      expect(logged).toEqual([
+        {
+          msg: "room.damaged",
+          fields: { docId: DOC, seq: 1, problem: "update 1 is unreadable" },
+        },
+      ]);
+    });
+
+    it("rejects frames sent before auth-ok, as while waiting for auth", async () => {
+      const [ping, twice] = [joining(), joining()];
+      ping.receive({ type: "ping", nonce: 1 });
+      expect(ping.peer.closedWith?.code).toBe(CloseCode.InvalidToken);
+      twice.receive(auth(tokenFor(keys, DOC)));
+      expect(twice.peer.closedWith?.code).toBe(CloseCode.MalformedMessage);
+      release();
+      await settle();
+      expect(rooms.get(DOC).size).toBe(0);
+    });
+
+    it("doesn't join a client that left while the document was loading", async () => {
+      const c = joining();
+      c.connection.dispose(1001);
+      release();
+      await settle();
+      expect(rooms.get(DOC).size).toBe(0);
+      expect(c.peer.sent).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
 });

@@ -166,6 +166,9 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `connection.rejected` | info | `code` (4404: not a room path) |
 | `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
 | `upgrade.refused` | debug | `reason`: `draining` |
+| `room.loaded` | info | `docId`, `lastSeq`, `rows`, `bytes`, `durationMs` |
+| `room.load_failed` | warn | `docId`, `error`: a Postgres or network error code. The room's clients get 1013 and retry |
+| `room.damaged` | **error** | `docId`, `seq`, `problem`: a stored update is missing or can't be read. See [A document is damaged](#a-document-is-damaged--implemented-61) |
 | `room.write_failed` | warn | `docId`, `attempt`, `bytes`, `error` (a Postgres or network error code; `42P01` means the migrations haven't run). The write is retried after up to 10 s, and nobody gets an `ack` until it succeeds |
 | `room.write_recovered` | info | `docId`, `attempts` |
 | `room.write_refused` | warn | `docId`, `reason`: `superseded` (another server took the document over) or `deleted`. The room's clients are closed |
@@ -174,6 +177,22 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `draining`, `drained` | info | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
 
 **What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.
+
+## A document is damaged · _implemented (#61)_
+
+`room.damaged` in the log means update `seq` of `docId` is missing or can't be read. The server refuses the room with 1013 on every attempt, because opening it would let people build on a damaged document. Other rooms aren't affected.
+
+1. **Don't delete rows or lower `last_seq` to make it open.** That hides the loss and makes it permanent.
+2. See what is stored (IDs and sizes only):
+
+```sql
+SELECT seq, length(update), created_at FROM doc_updates WHERE doc_id = '<docId>' ORDER BY seq;
+```
+
+3. Restore the missing rows from a backup. Backups come with the hosted database (#50); until then there's nothing to restore from.
+4. The document opens on the next attempt, with no restart.
+
+Anyone who had it open still has their copy in the browser.
 
 ## Read sync server metrics · _implemented (#41)_
 

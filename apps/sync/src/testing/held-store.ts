@@ -1,4 +1,4 @@
-import type { AppendResult, DocumentStore } from "@lockstep/db/store";
+import type { AppendResult, DocumentStore, SavedDocument } from "@lockstep/db/store";
 
 /** A write waiting for the test to decide its outcome. */
 export interface HeldWrite {
@@ -21,9 +21,23 @@ export class HeldStore implements DocumentStore {
   /** Commit every write as soon as it starts. */
   auto = false;
 
-  async claim(): Promise<{ epoch: number; lastSeq: number }> {
+  /** Replaces the updates up to `uptoSeq` when loading, as a compaction would. */
+  snapshot: SavedDocument["snapshot"];
+  /** Loads wait for this, if it's set. */
+  loadGate: Promise<void> | undefined;
+
+  async load(): Promise<SavedDocument> {
     this.epoch += 1;
-    return { epoch: this.epoch, lastSeq: this.committed.length };
+    const { epoch, snapshot } = this;
+    await this.loadGate;
+    return {
+      epoch,
+      snapshot,
+      lastSeq: this.committed.length,
+      updates: this.committed
+        .map((update, i) => ({ seq: i + 1, update }))
+        .slice(snapshot?.uptoSeq ?? 0),
+    };
   }
 
   append(_docId: string, epoch: number, update: Uint8Array): Promise<AppendResult> {
