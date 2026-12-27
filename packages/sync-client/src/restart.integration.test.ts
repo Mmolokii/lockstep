@@ -31,6 +31,8 @@ async function start(port: number): Promise<{ process: ChildProcess; port: numbe
       SYNC_PORT: String(port),
       SYNC_METRICS_PORT: "0",
       ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+      // An empty server on purpose: everything must come back from the clients.
+      SYNC_STORAGE: "memory",
     },
     stdio: ["ignore", "pipe", "inherit"],
   });

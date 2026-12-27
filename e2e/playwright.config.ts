@@ -34,6 +34,7 @@ export default defineConfig({
       env: {
         SYNC_PORT: String(syncPort),
         SYNC_METRICS_PORT: "0",
+        SYNC_STORAGE: "memory",
         ROOM_TOKEN_PUBLIC_KEYS: JSON.stringify({
           [kid]: publicKey.export({ type: "spki", format: "pem" }).toString(),
         }),

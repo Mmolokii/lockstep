@@ -101,6 +101,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 **Done**
 - **#58**: [RFC 0002](docs/rfcs/0002-persistence.md), persistence, accepted. It found that once acks wait for Postgres, an older batch's ack could make the client show "synced" for a delete that isn't stored; the RFC adds a server rule to prevent it
 - **#59**: `packages/db`, the Postgres schema from RFC 0002 and its first migration. CI applies migrations before the integration tests. The migrator refuses an edited migration and one that would be skipped, both of which Drizzle ignores silently, and overlapping deploys wait for each other. `check:migrations` now runs on every PR and also refuses changes to merged migrations
+- **#60**: the write path. Rooms save edits in batches, one transaction each, and `ack` only after the commit. A server that has lost a document can't write it. Building it turned up a second way to show "synced" too early (reconnecting before a flush), now closed and noted in RFC 0002. A restarted server doesn't load what was saved yet (#61), and a drain doesn't flush (#64)
 
 ## Known issues
 

@@ -1,6 +1,6 @@
 import { connect, createServer, type Socket as NetSocket } from "node:net";
 import { createTokenVerifier, type SyncServer, startSyncServer } from "@lockstep/sync";
-import { generateKeyPair, tokenFor } from "@lockstep/sync/testing";
+import { generateKeyPair, HeldStore, tokenFor } from "@lockstep/sync/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { SyncClient, type SyncState } from "./client.ts";
@@ -270,4 +270,83 @@ describe("demo hooks against the real sync server (#45)", () => {
     await until(a, synced);
     expect(Date.now() - sentAt).toBeGreaterThanOrEqual(500);
   });
+});
+
+describe("when the server saves in batches (RFC 0002)", () => {
+  const start = async () => {
+    const store = new HeldStore();
+    server = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 10 });
+    return store;
+  };
+  const writing = (store: HeldStore) => expect.poll(() => store.held.length).toBe(1);
+  /** Long enough for a wrong ack to arrive and be believed. */
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it("isn't synced until the edit is stored", async () => {
+    const store = await start();
+    const doc = new Y.Doc();
+    const a = client("editor", doc);
+    a.connect();
+    await until(a, synced);
+    doc.getText("t").insert(0, "hello");
+    await writing(store);
+    await pause();
+    expect(a.state).toMatchObject({ status: "syncing", pending: 1 });
+    await store.only.commit();
+    await until(a, synced);
+  });
+
+  it("isn't synced after a delete when only the batch before it is stored", async () => {
+    const store = await start();
+    const doc = new Y.Doc();
+    const a = client("editor", doc);
+    a.connect();
+    await until(a, synced);
+    doc.getText("t").insert(0, "hello");
+    await writing(store);
+    const insert = store.only;
+    doc.getText("t").delete(0, 2);
+    // The fence's ping, pong and empty update all go through before the commit.
+    await expect
+      .poll(() => server?.metrics.render())
+      .toMatch(/messages_received_total\{type="sync-update"\} 3/);
+    await insert.commit();
+    await writing(store);
+    await pause();
+    expect(a.state).toMatchObject({ status: "syncing" });
+    await store.only.commit();
+    await until(a, synced);
+  });
+
+  it.each([
+    ["insert", (t: Y.Text) => t.insert(0, "more")],
+    ["delete", (t: Y.Text) => t.delete(0, 2)],
+  ] as const)(
+    "isn't synced on reconnecting until an %s from the last connection is stored",
+    async (_, edit) => {
+      const store = await start();
+      store.auto = true;
+      const doc = new Y.Doc();
+      doc.getText("t").insert(0, "hello");
+      const a = client("editor", doc);
+      a.connect();
+      await until(a, synced);
+      store.auto = false;
+
+      edit(doc.getText("t"));
+      await writing(store);
+      a.simulateOffline(true);
+      await until(a, (s) => s.status === "offline");
+      a.simulateOffline(false);
+      // The server has the edit in memory, so the client has nothing new to send.
+      await expect
+        .poll(() => server?.metrics.render())
+        .toMatch(/messages_received_total\{type="sync-step2"\} 2/);
+      await pause();
+      expect(a.state.status).not.toBe("synced");
+      await store.only.commit();
+      await until(a, synced);
+      expect(a.state.pending).toBe(0);
+    },
+  );
 });

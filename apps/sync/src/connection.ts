@@ -259,6 +259,8 @@ export class Connection {
         this.close(CloseCode.MalformedMessage, "second auth");
         return;
       case "ping":
+        // The pong never waits: the client takes a late one for a dead connection.
+        open.room.pinged(this);
         this.send({ type: "pong", nonce: message.nonce });
         return;
       case "sync-step1":
@@ -368,8 +370,10 @@ export class Connection {
         return;
       }
     }
-    // M3: the in-memory doc is the durable state (ADR 0014), so the ack follows the apply.
-    this.send({ type: "ack", stateVector: open.room.stateVector() });
+    // Sent now, or once it's stored (ADR 0014). An editor's empty step 2 waits too:
+    // edits from its last connection may be why it has nothing left to send.
+    const repeats = !empty || (kind === "step2" && open.role === "editor");
+    open.room.acknowledge(this, repeats ? "everything" : "own");
   }
 
   private send(message: Message): void {
@@ -379,6 +383,10 @@ export class Connection {
   /** Called by the room with another member's update, already encoded. */
   deliver(frame: Uint8Array, type: Message["type"]): void {
     if (this.state.kind === "open") this.transmit(frame, type);
+  }
+
+  evict(code: number, reason: string): void {
+    this.close(code, reason);
   }
 
   /**

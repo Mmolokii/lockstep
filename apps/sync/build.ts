@@ -14,8 +14,8 @@ export async function bundle(outfile: string): Promise<void> {
     target: "node24",
     format: "esm",
     sourcemap: true,
-    // ws loads these native accelerators only if present; we don't install them.
-    external: ["bufferutil", "utf-8-validate"],
+    // ws and pg load these native add-ons only if present; we don't install them.
+    external: ["bufferutil", "utf-8-validate", "pg-native"],
     // ws is CommonJS and calls require() for Node built-ins.
     banner: {
       js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);',

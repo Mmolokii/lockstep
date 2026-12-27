@@ -18,6 +18,10 @@ export interface SyncConfig {
   logLevel: LogLevel;
   metricsPort: number;
   metricsHost: string;
+  flushIntervalMs: number;
+  flushMaxBytes: number;
+  /** Undefined means documents live only in memory (SYNC_STORAGE=memory). */
+  databaseUrl: string | undefined;
 }
 
 type Env = Record<string, string | undefined>;
@@ -36,6 +40,21 @@ function logLevel(env: Env): LogLevel {
   if (raw === undefined || raw === "") return "info";
   if (!isLogLevel(raw)) throw new Error(`LOG_LEVEL must be one of ${LOG_LEVELS.join(", ")}`);
   return raw;
+}
+
+/**
+ * Keeping documents only in memory has to be asked for. If a missing
+ * DATABASE_URL meant the same, a misconfigured deploy would tell people their
+ * edits were saved when they weren't.
+ */
+function databaseUrl(env: Env): string | undefined {
+  const storage = env.SYNC_STORAGE || "postgres";
+  if (storage === "memory") return undefined;
+  if (storage !== "postgres") throw new Error("SYNC_STORAGE must be postgres or memory");
+  if (!env.DATABASE_URL) {
+    throw new Error("DATABASE_URL is required (see .env.example), unless SYNC_STORAGE=memory");
+  }
+  return env.DATABASE_URL;
 }
 
 /** Reads and validates the sync server's environment. Throws with the variable's name. */
@@ -59,6 +78,9 @@ export function loadConfig(env: Env): SyncConfig {
     logLevel: logLevel(env),
     metricsPort: integer(env, "SYNC_METRICS_PORT", 9464, 0),
     metricsHost: env.SYNC_METRICS_HOST || "127.0.0.1",
+    flushIntervalMs: integer(env, "SYNC_FLUSH_INTERVAL_MS", DEFAULTS.flushIntervalMs, 1),
+    flushMaxBytes: integer(env, "SYNC_FLUSH_MAX_BYTES", DEFAULTS.flushMaxBytes, 1),
+    databaseUrl: databaseUrl(env),
   };
   for (const [name, port] of [
     ["SYNC_PORT", config.port],

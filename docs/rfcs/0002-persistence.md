@@ -140,6 +140,8 @@ I reproduced steps 1 to 3 with the current `SyncClient` and scripted server mess
 - An empty update, such as the fence's own, is acknowledged once everything that connection sent earlier is stored. If it already is, that's at once.
 - A non-empty update that adds nothing new waits for the current buffer. The edit it repeats might not be stored yet.
 
+> **Added while building it (#60):** an editor's empty step 2 also waits for everything the room holds. A client that sends an edit, drops and reconnects before the flush finds that edit already in the server's step 1, so its step 2 is empty. Acknowledged at once, it would show "synced" for an edit that isn't stored. A viewer has no edits to lose, so its empty step 2 is acknowledged at once.
+
 ### Compaction
 
 A room compacts after a flush when it has **1,000 rows or 1 MiB** since the last snapshot.

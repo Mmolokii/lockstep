@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { DocumentStore } from "@lockstep/db/store";
 import { CloseCode } from "@lockstep/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { Connection } from "./connection.ts";
@@ -21,6 +22,12 @@ export interface SyncServerOptions {
   ratePerSecond?: number;
   rateBurst?: number;
   maxBufferedBytes?: number;
+  /** Where documents are saved. Omit it to keep them only in memory. */
+  store?: DocumentStore | undefined;
+  /** The longest an edit waits before it is written (RFC 0002). */
+  flushIntervalMs?: number;
+  /** A room writes at once when this many bytes are waiting. */
+  flushMaxBytes?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
   slowConsumerGraceMs?: number;
   /**
@@ -71,7 +78,7 @@ export interface SyncServer {
   close(): Promise<void>;
 }
 
-/** RFC 0001 defaults. */
+/** Defaults from RFC 0001, and RFC 0002 for the flush settings. */
 export const DEFAULTS = {
   authTimeoutMs: 5_000,
   maxMessageBytes: 4 * 1024 * 1024,
@@ -80,6 +87,8 @@ export const DEFAULTS = {
   rateBurst: 300,
   maxBufferedBytes: 8 * 1024 * 1024,
   slowConsumerGraceMs: 1_000,
+  flushIntervalMs: 500,
+  flushMaxBytes: 64 * 1024,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
 } as const;
@@ -117,7 +126,15 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   /** Sockets that answered the last ping, and each room socket's connection. */
   const alive = new WeakSet<WebSocket>();
   const connectionOf = new WeakMap<WebSocket, Connection>();
-  const rooms = new RoomRegistry(maxDocBytes);
+  const rooms = new RoomRegistry(
+    maxDocBytes,
+    options.store && {
+      store: options.store,
+      flushIntervalMs: options.flushIntervalMs ?? DEFAULTS.flushIntervalMs,
+      flushMaxBytes: options.flushMaxBytes ?? DEFAULTS.flushMaxBytes,
+      log,
+    },
+  );
   const metrics = new SyncMetrics({
     connections: () => wss.clients.size,
     rooms: () => rooms.count,
@@ -293,6 +310,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       // Resolves only once every socket has really closed, including destroyed ones.
       const done = () => {
         clearTimeout(deadline);
+        rooms.stop();
         wss.close();
         // The listener stayed open so health checks could see "draining"; close it now.
         http.close();
@@ -333,6 +351,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
         // An immediate stop, for tests. Production shuts down with drain().
         clearInterval(heartbeat);
         for (const client of wss.clients) client.terminate();
+        rooms.stop();
         wss.close();
         stopMetrics();
         http.close(() => resolve());

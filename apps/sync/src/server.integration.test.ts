@@ -324,6 +324,7 @@ describe("sync server walking skeleton", () => {
         SYNC_PORT: "0",
         SYNC_METRICS_PORT: "0",
         ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+        SYNC_STORAGE: "memory",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -352,6 +353,7 @@ describe("sync server walking skeleton", () => {
           SYNC_PORT: "0",
           SYNC_METRICS_PORT: "0",
           ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+          SYNC_STORAGE: "memory",
           ...extraEnv,
         },
         stdio: ["ignore", "pipe", "pipe"],

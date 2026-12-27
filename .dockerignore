@@ -10,6 +10,7 @@ apps/*
 !apps/sync
 !packages
 packages/*
+!packages/db
 !packages/protocol
 **/node_modules
 **/dist
