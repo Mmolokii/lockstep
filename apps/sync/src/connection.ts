@@ -268,7 +268,7 @@ export class Connection {
   /** Enters the room once it's loaded. If that fails or takes too long, the client retries later. */
   private waitFor(room: Promise<Room>, role: TokenRole): void {
     const timer = setTimeout(
-      () => this.close(CloseCode.TryAgainLater, "document load timed out"),
+      () => this.close(CloseCode.TryAgainLater, "document load timed out", "room-unavailable"),
       this.options.loadTimeoutMs,
     );
     this.state = { kind: "loading", timer };
@@ -281,7 +281,7 @@ export class Connection {
       () => {
         // The registry has logged why.
         if (this.state.kind === "loading") {
-          this.close(CloseCode.TryAgainLater, "document unavailable");
+          this.close(CloseCode.TryAgainLater, "document unavailable", "room-unavailable");
         }
       },
     );
@@ -459,12 +459,11 @@ export class Connection {
     if (this.state.kind === "open") this.state.room.leave(this);
   }
 
-  private close(code: number, reason: string): void {
+  private close(code: number, reason: string, rejected = rejectReason(code)): void {
     if (this.state.kind === "closed") return;
     this.leave();
     this.state = { kind: "closed" };
     this.serverClose = { code, reason };
-    const rejected = rejectReason(code);
     if (rejected !== undefined) this.metrics.rejected(rejected);
     this.options.peer.close(code, reason);
     this.options.onClose?.(code, reason);

@@ -27,6 +27,7 @@ function setup(options: Partial<WriterOptions> = {}) {
     epoch: 7,
     flushIntervalMs: 500,
     flushMaxBytes: 1000,
+    maxUnsavedBytes: 5000,
     log: { ...silentLogger, warn: record, info: record },
     onCommit: (batch, seq) => {
       expect(seq).toBe(store.committed.length);
@@ -125,7 +126,7 @@ describe("RoomWriter", () => {
     await store.only.fail();
     await vi.advanceTimersByTimeAsync(500);
     await store.only.commit();
-    expect(commits).toEqual([1]);
+    expect(commits).toHaveLength(1);
     expect(logged.map((l) => l.msg)).toEqual([
       "room.write_failed",
       "room.write_failed",
@@ -133,6 +134,100 @@ describe("RoomWriter", () => {
     ]);
     expect(logged[0]?.fields).toMatchObject({ attempt: 1, error: "ECONNREFUSED" });
     expect(JSON.stringify(logged)).not.toContain("secret-text");
+  });
+
+  it("stores everything typed during an outage with one write", async () => {
+    const { store, writer, type } = setup();
+    type("a");
+    await vi.advanceTimersByTimeAsync(500);
+    type("b");
+    await store.only.fail();
+    type("c");
+    await vi.advanceTimersByTimeAsync(250);
+    await store.only.commit();
+    expect(store.committed).toHaveLength(1);
+    expect(rebuilt(store.committed)).toBe("cba");
+    expect(writer.stored).toBe(writer.newest);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.held).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("drops a buffer that grows too large, and saves from the document instead", async () => {
+    const { store, doc, writer, logged, type } = setup();
+    type("saved ");
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.commit();
+    type("lost? ");
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.fail();
+    for (let i = 0; i < 20; i++) type("y".repeat(1_000));
+    doc.getText("t").delete(5, 18_000);
+    // Dropped once, and nothing collects after that.
+    expect(logged.filter((l) => l.msg === "room.buffer_dropped")).toHaveLength(1);
+    expect(Reflect.get(writer, "bufferedBytes")).toBe(0);
+    expect(writer.newest).toBeGreaterThan(writer.stored);
+    await vi.advanceTimersByTimeAsync(250);
+    // Failing again must not forget that the buffer is incomplete.
+    await store.only.fail();
+    type("last ");
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.commit();
+    expect(store.committed).toHaveLength(2);
+    expect(rebuilt(store.committed)).toBe(doc.getText("t").toString());
+    expect(writer.stored).toBe(writer.newest);
+    // Back to normal: the next save holds only the new edit.
+    type("z");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(store.only.update.length).toBeLessThan(100);
+  });
+
+  it("writes the rest at once if a slow write succeeds after the buffer was dropped", async () => {
+    const { store, doc, type } = setup();
+    type("w".repeat(3_000));
+    await settle();
+    const slow = store.only;
+    for (let i = 0; i < 8; i++) type("v".repeat(1_000));
+    await slow.commit();
+    await settle();
+    const rest = store.only;
+    // Only what the slow write didn't have.
+    expect(rest.update.length).toBeLessThan(9_000);
+    await rest.commit();
+    expect(rebuilt(store.committed)).toBe(doc.getText("t").toString());
+  });
+
+  it("loses nothing if the buffer is dropped during a write that then fails", async () => {
+    const { store, doc, type } = setup();
+    type("w".repeat(500));
+    await vi.advanceTimersByTimeAsync(500);
+    for (let i = 0; i < 8; i++) type("v".repeat(1_000));
+    await store.only.fail();
+    await vi.advanceTimersByTimeAsync(250);
+    await store.only.commit();
+    expect(store.committed).toHaveLength(1);
+    expect(rebuilt(store.committed)).toBe(doc.getText("t").toString());
+  });
+
+  it("says how long the oldest unsaved edit has waited, through failures", async () => {
+    const { store, writer, type } = setup();
+    expect(writer.unsavedSince).toBeUndefined();
+    const start = performance.now();
+    type("a");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writer.unsavedSince).toBe(start);
+    type("b");
+    await store.only.fail();
+    expect(writer.unsavedSince).toBe(start);
+    await vi.advanceTimersByTimeAsync(250);
+    type("c");
+    expect(writer.unsavedSince).toBe(start);
+    await store.only.commit();
+    // Only "c" is left.
+    expect(writer.unsavedSince).toBe(start + 750);
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.commit();
+    expect(writer.unsavedSince).toBeUndefined();
   });
 
   it.each(["superseded", "deleted"] as const)("stops for good when %s", async (kind) => {
@@ -194,7 +289,7 @@ describe("RoomWriter", () => {
     await settle();
     await store.only.commit();
     await saving;
-    expect(commits).toEqual([1]);
+    expect(commits).toHaveLength(1);
   });
 
   it("resolves a save that can't happen, because the writer stopped or lost the document", async () => {

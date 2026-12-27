@@ -20,6 +20,8 @@ export class HeldStore implements DocumentStore {
   epoch = 0;
   /** Commit every write as soon as it starts. */
   auto = false;
+  /** Refuse every write, as if Postgres were unreachable. */
+  down = false;
 
   snapshot: SavedDocument["snapshot"];
   /** Updates up to here have been deleted, so loading can't return them. */
@@ -57,6 +59,7 @@ export class HeldStore implements DocumentStore {
       this.committed.push(update);
       return { kind: "stored", seq: this.committed.length };
     };
+    if (this.down) return Promise.reject(new Error("down"));
     if (this.auto) return Promise.resolve(stored());
     return new Promise((resolve, reject) => {
       const finish = async (act: () => void) => {

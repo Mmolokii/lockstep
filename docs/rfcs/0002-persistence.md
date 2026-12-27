@@ -186,6 +186,10 @@ Flushes retry with capped, jittered backoff. Meanwhile:
 - **The buffer is bounded.** Past **1 MiB** in one room, the server drops the list and only remembers the last stored state. On recovery it writes one update with everything since then, taken from the document in memory. That needs no more memory than the document itself, which is already limited, and no new rooms can load.
 - **On recovery,** each room writes one row and its clients get their acks. Attempts are spread out by the jitter.
 
+> **Added while building #65:** a failed batch goes back in front of the edits that arrived since, so each retry sends everything unsaved as one update. That's what makes recovery one row, whether or not the buffer was dropped. Tested by stopping a real Postgres container: open rooms kept working, a new one was refused, and the whole outage was saved as one row.
+>
+> A client refused because its document couldn't load used to be counted as `slow-consumer`. It's now `room-unavailable`.
+
 **One limitation:** a client that *reconnects* to an unsaved room during an outage can't finish its handshake, because that needs an `ack`. It receives other people's edits, but its own wait until Postgres is back. Nothing is lost.
 
 ### Exactly one machine until M7
@@ -299,6 +303,8 @@ It's the simplest to load. But a 1 MB document would write 1 MB twice a second w
 
 1. **Is up to about half a second of "Saving" acceptable?** ADR 0014 accepted it. A shorter interval means more rows and more writes to Neon.
 2. **Should a client be able to send edits before its handshake's `ack`?** That would remove the outage limitation above, but it changes the sync client. Proposal: leave it for now, and revisit it with #65's test results.
+
+   > **From #65:** the limitation is as described. During an outage, a client joining an open room gets the whole document but no `ack`, and it's confirmed within one retry (10 s at most) of Postgres coming back. Nothing was lost, so the sync client stays as it is.
 3. **Is 10 minutes the right idle delay for a 512 MB machine?** It depends on how much memory a room uses, which #63 should measure.
 
    > **Measured in #63** (Apple M4, Node 24.22.0, documents typed by a script, then loaded):

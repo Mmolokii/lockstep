@@ -106,6 +106,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 - **#62**: compaction. After 1,000 updates or 1 MiB, a snapshot replaces them. It's rebuilt and compared before it's saved, and Postgres deletes the updates only if the stored copy's checksum matches. Tests kill a real server process at five points around the two writes, and the document always loads back complete
 - **#63**: idle eviction. A room is saved and freed 10 minutes after the last client leaves, unless something couldn't be saved. Measured: an open document takes roughly ten times its encoded size in memory, and eviction gives all of it back
 - **#64**: a drain saves every room. On SIGTERM each room is saved and acknowledged before its clients are closed, within the 4 s budget. If Postgres is stuck, clients still get a clean 1012 and the log says how many rooms weren't saved. Measured: 200 unsaved rooms take 3.4 s with an assumed 160 ms round trip to the database
+- **#65**: Postgres outages. Open documents keep working and say "Saving", others are refused and retried, and everything is saved in one write when Postgres is back. Unsaved edits are capped at 1 MiB per room; past that they're kept only in the document. Tested by stopping a real Postgres container, and by random outages in the property test
 
 ## Known issues
 

@@ -28,6 +28,8 @@ export interface SyncServerOptions {
   flushIntervalMs?: number;
   /** A room writes at once when this many bytes are waiting. */
   flushMaxBytes?: number;
+  /** Past this many unsaved bytes, a room keeps its edits only in the document. */
+  maxUnsavedBytes?: number;
   /** Replace updates with a snapshot after this many, or this many bytes of them. */
   compactRows?: number;
   compactBytes?: number;
@@ -102,6 +104,7 @@ export const DEFAULTS = {
   slowConsumerGraceMs: 1_000,
   flushIntervalMs: 500,
   flushMaxBytes: 64 * 1024,
+  maxUnsavedBytes: 1024 * 1024,
   compactRows: 1_000,
   compactBytes: 1024 * 1024,
   roomIdleMs: 10 * 60_000,
@@ -149,6 +152,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       store: options.store,
       flushIntervalMs: options.flushIntervalMs ?? DEFAULTS.flushIntervalMs,
       flushMaxBytes: options.flushMaxBytes ?? DEFAULTS.flushMaxBytes,
+      maxUnsavedBytes: options.maxUnsavedBytes ?? DEFAULTS.maxUnsavedBytes,
       compactRows: options.compactRows ?? DEFAULTS.compactRows,
       compactBytes: options.compactBytes ?? DEFAULTS.compactBytes,
       roomIdleMs: options.roomIdleMs ?? DEFAULTS.roomIdleMs,
@@ -158,6 +162,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const metrics = new SyncMetrics({
     connections: () => wss.clients.size,
     rooms: () => rooms.count,
+    unsavedRooms: () => rooms.unsavedCount,
+    oldestUnsavedMs: () => rooms.oldestUnsavedMs(),
     draining: () => drainPromise !== undefined,
   });
 

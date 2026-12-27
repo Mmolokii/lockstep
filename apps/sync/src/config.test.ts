@@ -25,6 +25,7 @@ describe("loadConfig", () => {
       metricsHost: "127.0.0.1",
       flushIntervalMs: 500,
       flushMaxBytes: 65_536,
+      maxUnsavedBytes: 1_048_576,
       loadTimeoutMs: 5000,
       compactRows: 1000,
       compactBytes: 1_048_576,
@@ -74,6 +75,7 @@ describe("loadConfig", () => {
         ...base,
         SYNC_FLUSH_INTERVAL_MS: "50",
         SYNC_FLUSH_MAX_BYTES: "1024",
+        SYNC_MAX_UNSAVED_BYTES: "4096",
         SYNC_LOAD_TIMEOUT_MS: "200",
         SYNC_COMPACT_ROWS: "10",
         SYNC_COMPACT_BYTES: "2048",
@@ -82,6 +84,7 @@ describe("loadConfig", () => {
     ).toMatchObject({
       flushIntervalMs: 50,
       flushMaxBytes: 1024,
+      maxUnsavedBytes: 4096,
       loadTimeoutMs: 200,
       compactRows: 10,
       compactBytes: 2048,
