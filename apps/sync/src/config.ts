@@ -22,6 +22,7 @@ export interface SyncConfig {
   flushMaxBytes: number;
   compactRows: number;
   compactBytes: number;
+  roomIdleMs: number;
   loadTimeoutMs: number;
   /** Undefined means documents live only in memory (SYNC_STORAGE=memory). */
   databaseUrl: string | undefined;
@@ -29,12 +30,13 @@ export interface SyncConfig {
 
 type Env = Record<string, string | undefined>;
 
-function integer(env: Env, name: string, fallback: number, min: number): number {
+function integer(env: Env, name: string, fallback: number, min: number, max = Infinity): number {
   const raw = env[name];
   if (raw === undefined || raw === "") return fallback;
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw)) || Number(raw) < min) {
     throw new Error(`${name} must be an integer ≥ ${min}, got "${raw}"`);
   }
+  if (Number(raw) > max) throw new Error(`${name} must be ≤ ${max}, got "${raw}"`);
   return Number(raw);
 }
 
@@ -85,6 +87,8 @@ export function loadConfig(env: Env): SyncConfig {
     flushMaxBytes: integer(env, "SYNC_FLUSH_MAX_BYTES", DEFAULTS.flushMaxBytes, 1),
     compactRows: integer(env, "SYNC_COMPACT_ROWS", DEFAULTS.compactRows, 1),
     compactBytes: integer(env, "SYNC_COMPACT_BYTES", DEFAULTS.compactBytes, 1),
+    // Node fires a longer timer than this at once.
+    roomIdleMs: integer(env, "SYNC_ROOM_IDLE_MS", DEFAULTS.roomIdleMs, 1, 2 ** 31 - 1),
     loadTimeoutMs: integer(env, "SYNC_LOAD_TIMEOUT_MS", DEFAULTS.loadTimeoutMs, 1),
     databaseUrl: databaseUrl(env),
   };

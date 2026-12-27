@@ -1,4 +1,4 @@
-// Saving and loading against real Postgres (#60, #61, #62, RFC 0002). Needs `pnpm infra:up`.
+// Saving and loading against real Postgres (#60, #61, #62, #63, RFC 0002). Needs `pnpm infra:up`.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -87,8 +87,10 @@ async function spawnServer(entry: string, env: Record<string, string>): Promise<
   });
 }
 
+const connect = (port: number) => connectClient({ port, docId, token: tokenFor(keys, docId) });
+
 async function join(port: number) {
-  const client = connectClient({ port, docId, token: tokenFor(keys, docId) });
+  const client = connect(port);
   await client.handshake;
   return client;
 }
@@ -376,5 +378,29 @@ describe("compaction", () => {
       })
       .toEqual({ isNew: true, others: [], covered: [] });
     expect(await saved()).toBe(newcomer.doc.getText("content").toString());
+  });
+});
+
+describe("idle rooms", () => {
+  it("are saved and freed, which the rooms metric shows, and open again from Postgres", async () => {
+    const port = await start({ flushIntervalMs: 60_000, roomIdleMs: 100 });
+    const server = servers.at(-1) as SyncServer;
+    const roomCount = () => /^lockstep_sync_rooms (\d+)$/m.exec(server.metrics.render())?.[1];
+    expect(roomCount()).toBe("0");
+    const [a, b] = [connect(port), connect(port)];
+    await expect.poll(() => a.received.some((m) => m.type === "auth-ok")).toBe(true);
+    await a.handshake;
+    a.doc.getText("content").insert(0, "saved before it's freed");
+    await b.waitFor((m) => m.type === "sync-update");
+    expect(roomCount()).toBe("1");
+    a.close();
+    b.close();
+    await expect.poll(roomCount).toBe("0");
+    // The flush interval is a minute, so freeing the room is what saved it.
+    expect(await saved()).toBe("saved before it's freed");
+
+    const back = await join(port);
+    await expect.poll(() => back.doc.getText("content").toString()).toBe("saved before it's freed");
+    expect(roomCount()).toBe("1");
   });
 });

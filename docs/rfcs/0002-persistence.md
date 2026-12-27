@@ -289,6 +289,18 @@ It's the simplest to load. But a 1 MB document would write 1 MB twice a second w
 2. **Should a client be able to send edits before its handshake's `ack`?** That would remove the outage limitation above, but it changes the sync client. Proposal: leave it for now, and revisit it with #65's test results.
 3. **Is 10 minutes the right idle delay for a 512 MB machine?** It depends on how much memory a room uses, which #63 should measure.
 
+   > **Measured in #63** (Apple M4, Node 24.22.0, documents typed by a script, then loaded):
+   >
+   > | Document | Encoded | JS memory per open room |
+   > |---|---|---|
+   > | Empty | 2 bytes | 4.9 KiB |
+   > | 2,000 keystrokes | 9,009 bytes | 114.5 KiB |
+   > | 20,000 keystrokes | 92,428 bytes | 987.0 KiB |
+   >
+   > Eviction gives all of it back: 300 of the largest took JS memory from 19.2 to 308.4 MiB, and it returned to 19.2. The process keeps that memory for reuse, so its size as the system sees it (RSS) didn't drop.
+   >
+   > So 10 minutes is fine while few documents are open, but about 300 large ones opened within 10 minutes would use most of a 512 MB machine. The M7 load test should settle the delay and the machine size.
+
 ## Decisions to record
 
 - **ADR 0008,** revised and accepted (#68): log plus snapshots, `ack` after the write, and compaction that checks before it deletes.

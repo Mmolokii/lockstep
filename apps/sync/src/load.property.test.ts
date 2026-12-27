@@ -85,6 +85,7 @@ describe("loading", () => {
               flushMaxBytes: 200,
               compactRows,
               compactBytes: 1e9,
+              roomIdleMs: 1e9,
               log,
             });
           const before: Room = await registry().open(DOC);

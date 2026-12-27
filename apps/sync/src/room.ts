@@ -28,6 +28,8 @@ export interface Persistence {
   readonly flushMaxBytes: number;
   readonly compactRows: number;
   readonly compactBytes: number;
+  /** How long a room stays in memory after the last client leaves. */
+  readonly roomIdleMs: number;
   readonly log?: Logger;
 }
 
@@ -42,14 +44,16 @@ export interface SavedRoom extends Persistence {
   readonly queue: CompactionQueue;
   /** Runs when this server may no longer write the document. */
   readonly onLost: () => void;
+  /** Runs when nobody has been here for `roomIdleMs` and everything is stored. */
+  readonly onIdle: () => void;
 }
 
 /**
  * One document's in-memory state and the connections editing it.
  *
  * With persistence, updates are saved in batches and acknowledged once they're
- * stored (RFC 0002). Rooms stay open for the life of the process until idle
- * eviction (#63).
+ * stored (RFC 0002). Once nobody has been in the room for a while, it's freed.
+ * Without persistence it never is, because memory holds the only copy.
  */
 export class Room {
   readonly doc: Y.Doc;
@@ -64,11 +68,17 @@ export class Room {
   private readonly acks = new AckLedger<RoomMember>();
   private readonly writer: RoomWriter | undefined;
   private readonly compactor: Compactor | undefined;
+  private readonly saved: SavedRoom | undefined;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The idle time has passed, but something still had to be stored. */
+  private expired = false;
+  private stopped = false;
 
   /** Without `saved`, the document starts empty and lives only in memory. */
   constructor(maxDocBytes: number, saved?: SavedRoom) {
     this.maxDocBytes = maxDocBytes;
     this.doc = saved?.doc ?? new Y.Doc();
+    this.saved = saved;
     const log = saved?.log ?? silentLogger;
     this.compactor = saved && new Compactor({ ...saved, log });
     this.writer =
@@ -79,9 +89,10 @@ export class Room {
         onCommit: (batch, seq, bytes) => {
           for (const member of this.acks.stored(batch)) this.sendAck(member);
           this.compactor?.stored(seq, bytes);
+          if (this.expired) this.freeIfStored();
         },
         onLost: (reason) => {
-          this.compactor?.stop();
+          this.stop();
           saved.onLost();
           this.evictAll(reason);
         },
@@ -97,9 +108,32 @@ export class Room {
         if (member !== origin) member.deliver(frame, "sync-update");
       }
     });
+    // Whoever asked for this room may have given up while it loaded.
+    this.startIdleTimer();
+  }
+
+  /** Starts counting down if nobody is here. */
+  private startIdleTimer(): void {
+    if (this.saved === undefined || this.stopped || this.members.size > 0) return;
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.expired = true;
+      this.writer?.flush();
+      this.freeIfStored();
+    }, this.saved.roomIdleMs);
+  }
+
+  /** A room with unsaved edits stays, and is freed when they're stored. */
+  private freeIfStored(): void {
+    if (this.writer === undefined || this.writer.newest > this.writer.stored) return;
+    this.stop();
+    this.doc.destroy();
+    this.saved?.onIdle();
   }
 
   join(member: RoomMember): void {
+    clearTimeout(this.idleTimer);
+    this.expired = false;
     this.members.add(member);
     this.acks.join(member);
   }
@@ -115,6 +149,7 @@ export class Room {
       // y-protocols removes a client with a null state at a higher clock.
       this.broadcastAwareness({ clientID, clock: owner.clock + 1, state: "null" }, member);
     }
+    this.startIdleTimer();
   }
 
   /** Awareness client ID → the connection that owns it, and its latest clock. */
@@ -236,8 +271,10 @@ export class Room {
     this.acks.ping(member);
   }
 
-  /** Stops saving. Edits that aren't stored were never acknowledged. */
+  /** Stops saving, and every timer. Edits that aren't stored were never acknowledged. */
   stop(): void {
+    this.stopped = true;
+    clearTimeout(this.idleTimer);
     this.writer?.stop();
     this.compactor?.stop();
   }
@@ -261,6 +298,7 @@ export class RoomRegistry {
   /** Loads in progress, so everyone joining meanwhile shares one. */
   private readonly loading = new Map<string, Promise<Room>>();
   private readonly queue = new CompactionQueue();
+  private stopped = false;
   private readonly maxDocBytes: number;
   private readonly persistence: Persistence | undefined;
 
@@ -316,7 +354,13 @@ export class RoomRegistry {
         queue: this.queue,
         // Forgotten before its clients are closed, so when they reconnect it's loaded again.
         onLost: () => this.rooms.delete(docId),
+        onIdle: () => {
+          this.rooms.delete(docId);
+          log.info("room.evicted", { docId, rooms: this.rooms.size });
+        },
       });
+      // The server stopped while this was loading.
+      if (this.stopped) room.stop();
       this.rooms.set(docId, room);
       log.info("room.loaded", {
         docId,
@@ -337,8 +381,9 @@ export class RoomRegistry {
     }
   }
 
-  /** Stops every room's writes. */
+  /** Stops every room's writes and timers. */
   stop(): void {
+    this.stopped = true;
     for (const room of this.rooms.values()) room.stop();
   }
 

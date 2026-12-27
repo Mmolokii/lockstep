@@ -88,7 +88,8 @@ export class RoomWriter {
     this.wake?.();
   }
 
-  private flush(): void {
+  /** Writes what is waiting now, or right after the write in progress. */
+  flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.writing) {
