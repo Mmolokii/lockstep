@@ -1,0 +1,61 @@
+import type { AppendResult, DocumentStore } from "@lockstep/db/store";
+
+/** A write waiting for the test to decide its outcome. */
+export interface HeldWrite {
+  readonly update: Uint8Array;
+  readonly epoch: number;
+  commit(): Promise<void>;
+  fail(error?: Error): Promise<void>;
+  refuse(kind: "superseded" | "deleted"): Promise<void>;
+}
+
+/**
+ * A store whose writes wait until the test lets them finish, to put events in
+ * an exact order around a commit. What the SQL does is tested against Postgres.
+ */
+export class HeldStore implements DocumentStore {
+  /** Writes started and not yet finished. */
+  readonly held: HeldWrite[] = [];
+  readonly committed: Uint8Array[] = [];
+  epoch = 0;
+  /** Commit every write as soon as it starts. */
+  auto = false;
+
+  async claim(): Promise<{ epoch: number; lastSeq: number }> {
+    this.epoch += 1;
+    return { epoch: this.epoch, lastSeq: this.committed.length };
+  }
+
+  append(_docId: string, epoch: number, update: Uint8Array): Promise<AppendResult> {
+    const stored = (): AppendResult => {
+      this.committed.push(update);
+      return { kind: "stored", seq: this.committed.length };
+    };
+    if (this.auto) return Promise.resolve(stored());
+    return new Promise((resolve, reject) => {
+      const finish = async (act: () => void) => {
+        this.held.splice(this.held.indexOf(write), 1);
+        act();
+        // Let the writer react before the test looks.
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+      };
+      const write: HeldWrite = {
+        update,
+        epoch,
+        commit: () => finish(() => resolve(stored())),
+        fail: (error = new Error("down")) => finish(() => reject(error)),
+        refuse: (kind) => finish(() => resolve({ kind })),
+      };
+      this.held.push(write);
+    });
+  }
+
+  /** The write in progress. Fails if there isn't exactly one: writes never overlap. */
+  get only(): HeldWrite {
+    const [write] = this.held;
+    if (write === undefined || this.held.length !== 1) {
+      throw new Error(`expected 1 write in progress, found ${this.held.length}`);
+    }
+    return write;
+  }
+}

@@ -89,6 +89,9 @@ services:
       # the server itself refuses to start without keys.
       ROOM_TOKEN_PUBLIC_KEYS: ${ROOM_TOKEN_PUBLIC_KEYS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # The postgres service above, by its name on the compose network.
+      DATABASE_URL: postgres://${POSTGRES_USER:-lockstep}:${POSTGRES_PASSWORD:-lockstep}@postgres:5432/${POSTGRES_DB:-lockstep}
+      SYNC_STORAGE: ${SYNC_STORAGE:-postgres}
     ports:
       # 9464 (metrics) isn't published: Prometheus reaches it on the compose network.
       - "127.0.0.1:4444:4444"

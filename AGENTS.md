@@ -83,12 +83,12 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | Path | What |
 |---|---|
 | `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts` |
-| `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation. Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
+| `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation, batched saves with acks after the commit ([RFC 0002](docs/rfcs/0002-persistence.md)). Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
 | `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
 | `packages/sync-client` | Browser side of the protocol: handshake, ack-driven status and pending count ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)) |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |
-| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
+| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. The sync server's SQL is in `src/store.ts` (`@lockstep/db/store`). Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
 | `packages/crdt-lab` | Toy CRDT and convergence harness (never imported by the app) |
 | `verify/` | Verification CLI |
 | `infra/` | Docker Compose, Prometheus, Grafana |

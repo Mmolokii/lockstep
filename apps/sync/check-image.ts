@@ -10,7 +10,8 @@ import { connectClient, generateKeyPair, tokenFor } from "./src/testing/index.ts
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const keys = generateKeyPair("check-image");
-const env = { ...process.env, ROOM_TOKEN_PUBLIC_KEYS: keys.env };
+// This checks the image, not storage, and in CI the Compose Postgres isn't running.
+const env = { ...process.env, ROOM_TOKEN_PUBLIC_KEYS: keys.env, SYNC_STORAGE: "memory" };
 
 const docker = (...args: string[]): string =>
   execFileSync("docker", args, { cwd: root, env, encoding: "utf8", stdio: "pipe" }).trim();

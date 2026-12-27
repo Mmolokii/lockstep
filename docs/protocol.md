@@ -115,7 +115,7 @@ client                                         server
 
 An `ack` with state vector *S* means two things:
 
-- The room's durable state covers *S*. In M3, durable means applied in memory; from M4 it means written to Postgres ([ADR 0014](adr/0014-ack-covers-durable-state.md)).
+- The room's durable state covers *S*. Durable means written to Postgres, in batches ([ADR 0014](adr/0014-ack-covers-durable-state.md)).
 - *S* covers everything this connection sent before the `ack`.
 
 **Client rule** ([ADR 0017](adr/0017-synced-covers-deletes-with-a-ping-fence.md), amending RFC 0001's): the client keeps a list of its own updates the server hasn't acknowledged, and is **synced** once the handshake is done and the list is empty. The pending count is the list's length.
@@ -128,7 +128,10 @@ An `ack` with state vector *S* means two things:
 - One `ack` may cover several updates.
 - Duplicates are acknowledged too.
 - A connection that has sent nothing new gets no `ack`.
-- A viewer's empty step 2 is acknowledged.
+- Once a connection has sent a `ping`, it gets no `ack` until everything it sent before that ping is stored. Pongs are never delayed.
+- An editor's step 2, even an empty one, is acknowledged once everything the room holds is stored: it may be empty only because the server already has edits from the client's last connection. So a join can take up to a flush interval, plus the write.
+- A viewer's empty step 2 is acknowledged at once.
+- A server that loses a document closes its clients and sends no `ack`: 1012 if another server took it over, 4404 if it was deleted.
 
 ## Awareness
 
@@ -207,6 +210,8 @@ The defaults are design choices, to be checked by the M7 load test. Enforcement 
 | Inbound rate (token bucket) | `SYNC_RATE_PER_SEC`, `SYNC_RATE_BURST` | 60/s, burst 300 | 4429 |
 | Auth deadline | `SYNC_AUTH_TIMEOUT_MS` | 5,000 ms | 4401 |
 | Slow consumer | `SYNC_MAX_BUFFERED_BYTES` | 8 MiB | 1013 |
+
+Edits are saved in batches ([RFC 0002](rfcs/0002-persistence.md)): `SYNC_FLUSH_INTERVAL_MS` (500 ms) after the first unsaved one, or at once when `SYNC_FLUSH_MAX_BYTES` (64 KiB) are waiting.
 
 **How each limit is measured** (implemented in #35):
 - **Message size** is the frame's byte length. It's checked before decoding, so an oversized frame costs no parsing.

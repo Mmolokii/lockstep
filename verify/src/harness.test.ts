@@ -6,13 +6,14 @@ import { executeScenario } from "./runner.ts";
 import { scenarios } from "./scenarios.ts";
 
 describe("active scenarios", () => {
-  // Real processes and sockets, but no Postgres or Redis: only the preflight needs those.
+  // Real processes and sockets, but no Postgres or Redis, so the fast tests run
+  // without them. `pnpm verify all`, also a CI step, runs these with Postgres.
   const active = scenarios.filter((s) => s.status === "active");
   it.each(active.map((s) => [s.name, s] as const))(
     "%s passes with a fixed seed",
     async (_name, scenario) => {
       const result = await executeScenario(scenario, {
-        config: loadConfig({}),
+        config: { ...loadConfig({}), databaseUrl: undefined },
         seed: 20261226,
         preflight: async () => [],
       });

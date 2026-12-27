@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { migrateDatabase } from "@lockstep/db";
+import { createTestDatabase } from "@lockstep/db/testing";
 import { decode, type Message } from "@lockstep/protocol";
 import { generateKeyPair, type KeyPair, tokenFor } from "@lockstep/sync/testing";
 import {
@@ -18,7 +20,7 @@ import type { ScenarioContext } from "./scenarios.ts";
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const TIMEOUT_MS = 10_000;
 
-type Ctx = Pick<ScenarioContext, "teardown" | "random">;
+type Ctx = Pick<ScenarioContext, "config" | "teardown" | "random">;
 
 export interface ServerProcess {
   readonly port: number;
@@ -27,9 +29,21 @@ export interface ServerProcess {
   running(): boolean;
 }
 
-/** Starts `apps/sync` as its own process on free ports, with a key pair made for this run. */
+/** An empty, migrated database for this run, dropped afterwards. */
+async function freshDatabase(ctx: Ctx, baseUrl: string): Promise<string> {
+  const database = ctx.teardown.add("database", await createTestDatabase(baseUrl), (d) => d.drop());
+  await migrateDatabase(database.url);
+  return database.url;
+}
+
+/** Starts `apps/sync` as its own process on free ports, with its own key pair and database. */
 export async function startServer(ctx: Ctx): Promise<ServerProcess> {
   const keys = generateKeyPair("verify");
+  const { databaseUrl } = ctx.config;
+  const storage =
+    databaseUrl === undefined
+      ? { SYNC_STORAGE: "memory" }
+      : { DATABASE_URL: await freshDatabase(ctx, databaseUrl) };
   const child = ctx.teardown.add(
     "sync server",
     spawn(process.execPath, ["apps/sync/src/main.ts"], {
@@ -40,6 +54,9 @@ export async function startServer(ctx: Ctx): Promise<ServerProcess> {
         SYNC_PORT: "0",
         SYNC_METRICS_PORT: "0",
         ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+        // Shorter than the default 500 ms: a scenario makes hundreds of saves, one after another.
+        SYNC_FLUSH_INTERVAL_MS: "25",
+        ...storage,
       },
       stdio: ["ignore", "pipe", "pipe"],
     }),

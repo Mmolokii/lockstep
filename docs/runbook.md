@@ -35,10 +35,18 @@ docker compose -f infra/docker-compose.yml down --volumes
 
 Shared rooms at `/scratch?doc=<uuid>` sync through the sync server. Until sign-in lands (M5), the web app hands an editor token to anyone who asks, so this is for local and LAN testing only.
 
-**One machine**: write a local key pair to `.env`, then add these two lines to `.env`: `LOCKSTEP_ANONYMOUS_TOKENS=1` and `SYNC_PUBLIC_URL=ws://127.0.0.1:4444`.
+**One machine**: write a local key pair to `.env`, then add these two lines to `.env`: `LOCKSTEP_ANONYMOUS_TOKENS=1` and `SYNC_PUBLIC_URL=ws://127.0.0.1:4444`. The sync server saves to Postgres, so start that and create the tables too.
 
 ```bash
 pnpm keys:dev
+```
+
+```bash
+pnpm infra:up
+```
+
+```bash
+pnpm --filter @lockstep/db migrate
 ```
 
 ```bash
@@ -59,7 +67,7 @@ Open http://127.0.0.1:3000/scratch, press **New shared document**, and open that
 
 ## Run the sync server's production image · _implemented (#47)_
 
-[apps/sync/Dockerfile](../apps/sync/Dockerfile) holds the esbuild bundle on Node 24 Alpine and runs as uid 1000. Compose starts it only on request, because it uses the same port (4444) as the dev server. It needs the public keys that `pnpm keys:dev` writes to `.env`:
+[apps/sync/Dockerfile](../apps/sync/Dockerfile) holds the esbuild bundle on Node 24 Alpine and runs as uid 1000. Compose starts it only on request, because it uses the same port (4444) as the dev server. It needs the public keys that `pnpm keys:dev` writes to `.env`, and a migrated database (`pnpm --filter @lockstep/db migrate`):
 
 ```bash
 pnpm sync:up
@@ -158,6 +166,11 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `connection.rejected` | info | `code` (4404: not a room path) |
 | `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
 | `upgrade.refused` | debug | `reason`: `draining` |
+| `room.write_failed` | warn | `docId`, `attempt`, `bytes`, `error` (a Postgres or network error code; `42P01` means the migrations haven't run). The write is retried after up to 10 s, and nobody gets an `ack` until it succeeds |
+| `room.write_recovered` | info | `docId`, `attempts` |
+| `room.write_refused` | warn | `docId`, `reason`: `superseded` (another server took the document over) or `deleted`. The room's clients are closed |
+| `db.connection_lost` | warn | `error`: an idle database connection failed. The next write opens a new one |
+| `storage.memory_only` | warn | `SYNC_STORAGE=memory`: documents are lost on restart. Never expected in production |
 | `draining`, `drained` | info | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
 
 **What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.

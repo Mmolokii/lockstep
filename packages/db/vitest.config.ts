@@ -11,7 +11,13 @@ export default defineConfig({
       // These only talk to Postgres, so the integration tests run them instead
       // (cli.ts as a real process). What decides which migrations run is in
       // plan.ts and files.ts, and counts here.
-      exclude: ["src/**/*.test.ts", "src/migrate.ts", "src/cli.ts", "src/testing.ts"],
+      exclude: [
+        "src/**/*.test.ts",
+        "src/migrate.ts",
+        "src/store.ts",
+        "src/cli.ts",
+        "src/testing.ts",
+      ],
       thresholds: standardCoverage,
     },
   },

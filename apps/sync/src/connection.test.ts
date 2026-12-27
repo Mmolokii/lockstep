@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
 import { RoomRegistry } from "./room.ts";
+import { HeldStore } from "./testing/held-store.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { createTokenVerifier, type TokenRole } from "./tokens.ts";
 
@@ -763,4 +764,129 @@ describe("backpressure (#36)", () => {
     d.connection.dispose();
     expect(closes).toEqual([CloseCode.InvalidToken]);
   });
+});
+
+describe("with storage (RFC 0002)", () => {
+  let store: HeldStore;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    store = new HeldStore();
+    rooms = new RoomRegistry(100_000, { store, flushIntervalMs: 500, flushMaxBytes: 50_000 });
+  });
+
+  const acks = (c: ReturnType<typeof opened>) => c.peer.sent.filter((m) => m.type === "ack");
+  const flush = () => vi.advanceTimersByTimeAsync(500);
+  /** Text in a document rebuilt from what was stored. */
+  const stored = () => {
+    const doc = new Y.Doc();
+    for (const u of store.committed) Y.applyUpdate(doc, u);
+    return doc.getText("content").toString();
+  };
+
+  it("relays an update at once, and acknowledges it only when it's stored", async () => {
+    const [a, b] = [opened(), opened()];
+    a.receive({ type: "sync-update", update: insertUpdate("hi") });
+    expect(b.peer.types()).toEqual(["sync-update"]);
+    await flush();
+    expect(acks(a)).toEqual([]);
+    await store.only.commit();
+    expect(acks(a)).toEqual([
+      { type: "ack", stateVector: Y.encodeStateVector(rooms.get(DOC).doc) },
+    ]);
+    expect(acks(b)).toEqual([]);
+    expect(stored()).toBe("hi");
+  });
+
+  it("holds back an older batch's ack once the client has pinged after a delete", async () => {
+    const c = opened();
+    const doc = new Y.Doc();
+    c.receive({ type: "sync-update", update: insertUpdate("hello", doc) });
+    await flush();
+    const batch1 = store.only;
+    const before = Y.encodeStateVector(doc);
+    doc.getText("content").delete(0, 2);
+    c.receive({ type: "sync-update", update: Y.encodeStateAsUpdate(doc, before) });
+    c.receive({ type: "ping", nonce: 1 });
+    expect(c.peer.types()).toContain("pong");
+    c.receive({ type: "sync-update", update: EMPTY_UPDATE });
+    await batch1.commit();
+    expect(acks(c)).toEqual([]);
+    await flush();
+    await store.only.commit();
+    expect(acks(c)).toHaveLength(1);
+    expect(stored()).toBe("llo");
+  });
+
+  it("acknowledges an empty step 2 only when all the room held is stored", async () => {
+    const a = opened();
+    const update = insertUpdate("mine");
+    a.receive({ type: "sync-update", update });
+    a.connection.dispose(1006);
+    // Back with nothing to send: the server's step 1 already lists the edit.
+    const again = opened();
+    again.receive({ type: "sync-step2", update: EMPTY_UPDATE });
+    expect(acks(again)).toEqual([]);
+    await flush();
+    expect(acks(again)).toEqual([]);
+    await store.only.commit();
+    expect(acks(again)).toHaveLength(1);
+    // Everything is stored now, so the next newcomer doesn't wait.
+    const late = opened();
+    late.receive({ type: "sync-step2", update: EMPTY_UPDATE });
+    expect(acks(late)).toHaveLength(1);
+  });
+
+  it("acknowledges a viewer's empty step 2 at once, with only what's stored", () => {
+    opened().receive({ type: "sync-update", update: insertUpdate("unsaved") });
+    const viewer = opened("viewer");
+    viewer.receive({ type: "sync-step2", update: EMPTY_UPDATE });
+    expect(acks(viewer)).toEqual([{ type: "ack", stateVector: Y.encodeStateVector(new Y.Doc()) }]);
+  });
+
+  it("makes a repeated update wait for the original to be stored", async () => {
+    const [a, b] = [opened(), opened()];
+    const update = insertUpdate("once");
+    a.receive({ type: "sync-update", update });
+    await flush();
+    b.receive({ type: "sync-update", update });
+    expect(acks(b)).toEqual([]);
+    await store.only.commit();
+    expect(acks(b)).toHaveLength(1);
+    expect(store.committed).toHaveLength(1);
+  });
+
+  it("stores an update that Yjs holds back, so the missing part completes it", async () => {
+    const c = opened();
+    const doc = new Y.Doc();
+    const first = insertUpdate("a", doc);
+    const vector = Y.encodeStateVector(doc);
+    doc.getText("content").insert(1, "b");
+    const second = Y.encodeStateAsUpdate(doc, vector);
+    store.auto = true;
+    c.receive({ type: "sync-update", update: second });
+    await flush();
+    expect(store.committed).toHaveLength(1);
+    expect(stored()).toBe("");
+    c.receive({ type: "sync-update", update: first });
+    await flush();
+    expect(stored()).toBe("ab");
+  });
+
+  it.each([
+    ["superseded", CloseCode.ServiceRestart],
+    ["deleted", CloseCode.RoomNotFound],
+  ] as const)(
+    "closes everyone when the document is %s, and forgets the room",
+    async (kind, code) => {
+      const [a, b] = [opened(), opened()];
+      const room = rooms.get(DOC);
+      a.receive({ type: "sync-update", update: insertUpdate("hi") });
+      await flush();
+      await store.only.refuse(kind);
+      expect([a.peer.closedWith?.code, b.peer.closedWith?.code]).toEqual([code, code]);
+      expect(acks(a)).toEqual([]);
+      expect(rooms.count).toBe(0);
+      expect(rooms.get(DOC)).not.toBe(room);
+    },
+  );
 });

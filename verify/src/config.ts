@@ -4,6 +4,8 @@
  * infra/docker-compose.yml and .env.example.
  */
 export interface Config {
+  /** Where scenarios create their throwaway databases. Undefined: servers keep documents in memory. */
+  readonly databaseUrl: string | undefined;
   readonly postgres: { readonly host: string; readonly port: number };
   readonly redis: { readonly host: string; readonly port: number };
   readonly ports: Readonly<Record<string, number>>;
@@ -18,6 +20,7 @@ function hostPort(url: string | undefined, fallback: { host: string; port: numbe
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
+    databaseUrl: env.DATABASE_URL || "postgres://lockstep:lockstep@127.0.0.1:5432/lockstep",
     postgres: hostPort(env.DATABASE_URL, { host: "127.0.0.1", port: 5432 }),
     redis: hostPort(env.REDIS_URL, { host: "127.0.0.1", port: 6379 }),
     ports: {

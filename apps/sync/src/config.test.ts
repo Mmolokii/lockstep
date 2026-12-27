@@ -3,7 +3,8 @@ import { loadConfig } from "./config.ts";
 import { generateKeyPair } from "./testing/keys.ts";
 
 const keys = generateKeyPair("k1");
-const base = { ROOM_TOKEN_PUBLIC_KEYS: keys.env };
+const url = "postgres://user:secret-password@127.0.0.1:5432/db";
+const base = { ROOM_TOKEN_PUBLIC_KEYS: keys.env, DATABASE_URL: url };
 
 describe("loadConfig", () => {
   it("applies RFC 0001's defaults", () => {
@@ -22,6 +23,9 @@ describe("loadConfig", () => {
       logLevel: "info",
       metricsPort: 9464,
       metricsHost: "127.0.0.1",
+      flushIntervalMs: 500,
+      flushMaxBytes: 65_536,
+      databaseUrl: url,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
   });
@@ -58,6 +62,23 @@ describe("loadConfig", () => {
       metricsPort: 0,
       metricsHost: "0.0.0.0",
     });
+  });
+
+  it("reads the storage settings", () => {
+    expect(
+      loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "50", SYNC_FLUSH_MAX_BYTES: "1024" }),
+    ).toMatchObject({ flushIntervalMs: 50, flushMaxBytes: 1024 });
+    expect(() => loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "0" })).toThrow(
+      /SYNC_FLUSH_INTERVAL_MS/,
+    );
+  });
+
+  it("never falls back to memory on its own", () => {
+    const { DATABASE_URL: _, ...noDatabase } = base;
+    expect(() => loadConfig(noDatabase)).toThrow(/DATABASE_URL is required/);
+    expect(loadConfig({ ...noDatabase, SYNC_STORAGE: "memory" }).databaseUrl).toBeUndefined();
+    expect(loadConfig({ ...base, SYNC_STORAGE: "memory" }).databaseUrl).toBeUndefined();
+    expect(() => loadConfig({ ...base, SYNC_STORAGE: "disk" })).toThrow(/postgres or memory/);
   });
 
   it("requires the token public keys", () => {

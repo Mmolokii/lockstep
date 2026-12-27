@@ -1,23 +1,38 @@
+import type { DocumentStore } from "@lockstep/db/store";
 import {
   type AwarenessEntry,
+  CloseCode,
   encode,
   encodeAwarenessUpdate,
   type Message,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
+import { AckLedger } from "./acks.ts";
+import { type Logger, silentLogger } from "./log.ts";
+import { type LostReason, RoomWriter } from "./writer.ts";
 
 /** What a room needs from a connection: somewhere to send frames. */
 export interface RoomMember {
   /** `type` is the frame's message type, for the metrics. */
   deliver(frame: Uint8Array, type: Message["type"]): void;
+  /** The room is gone from this server: close the connection. */
+  evict(code: number, reason: string): void;
+}
+
+/** Where rooms are saved. Without it, they live only in memory. */
+export interface Persistence {
+  readonly store: DocumentStore;
+  readonly flushIntervalMs: number;
+  readonly flushMaxBytes: number;
+  readonly log?: Logger;
 }
 
 /**
  * One document's in-memory state and the connections editing it.
  *
- * M3 keeps rooms for the life of the process. Persistence (M4) and idle
- * eviction (#63) come later; until then a server restart loses only what
- * no client holds, and clients resend their state on reconnect.
+ * With persistence, updates are saved in batches and acknowledged once they're
+ * stored (RFC 0002). Loading a saved document (#61) and idle eviction (#63)
+ * come later; until then a restarted server gets its rooms back from clients.
  */
 export class Room {
   readonly doc = new Y.Doc();
@@ -29,14 +44,33 @@ export class Room {
   private pendingBytes = 0;
   /** The size in the last doc-meta broadcast. */
   private announcedBytes: number;
+  private readonly acks = new AckLedger<RoomMember>();
+  private readonly writer: RoomWriter | undefined;
 
-  constructor(maxDocBytes: number) {
+  /** `onLost` runs when this server may no longer write the document. */
+  constructor(maxDocBytes: number, docId = "", persistence?: Persistence, onLost?: () => void) {
     this.maxDocBytes = maxDocBytes;
+    this.writer =
+      persistence &&
+      new RoomWriter({
+        ...persistence,
+        docId,
+        doc: this.doc,
+        log: persistence.log ?? silentLogger,
+        onCommit: (batch) => {
+          for (const member of this.acks.stored(batch)) this.sendAck(member);
+        },
+        onLost: (reason) => {
+          onLost?.();
+          this.evictAll(reason);
+        },
+      });
     this.measuredBytes = Y.encodeStateAsUpdate(this.doc).length;
     this.announcedBytes = this.measuredBytes;
     // Every applied update goes to everyone except the connection it came from,
     // which is passed as the transaction origin.
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
+      this.writer?.add(update);
       const frame = encode({ type: "sync-update", update });
       for (const member of this.members) {
         if (member !== origin) member.deliver(frame, "sync-update");
@@ -46,11 +80,13 @@ export class Room {
 
   join(member: RoomMember): void {
     this.members.add(member);
+    this.acks.join(member);
   }
 
   /** Removes the member, and its presence if it had any (#34). */
   leave(member: RoomMember): void {
     this.members.delete(member);
+    this.acks.leave(member);
     for (const [clientID, owner] of this.awarenessOwners) {
       if (owner.member !== member) continue;
       this.awarenessOwners.delete(clientID);
@@ -127,10 +163,10 @@ export class Room {
       } finally {
         trial.destroy();
       }
-      Y.applyUpdate(this.doc, update, origin);
+      this.integrate(update, origin);
       this.docBytes();
     } else {
-      Y.applyUpdate(this.doc, update, origin);
+      this.integrate(update, origin);
       this.pendingBytes += update.length;
       if (this.pendingBytes >= step) this.docBytes();
     }
@@ -147,27 +183,81 @@ export class Room {
     return "applied";
   }
 
+  private integrate(update: Uint8Array, origin: RoomMember): void {
+    Y.applyUpdate(this.doc, update, origin);
+    // Yjs holds back what depends on something missing, without an update
+    // event. Save the bytes as received, so they survive a restart too.
+    const { pendingStructs, pendingDs } = this.doc.store;
+    if (pendingStructs !== null || pendingDs !== null) this.writer?.add(update);
+  }
+
   stateVector(): Uint8Array {
     return Y.encodeStateVector(this.doc);
+  }
+
+  /**
+   * Owes `member` an ack for what it just sent, and sends it once that's stored.
+   *
+   * - `everything`: a step 2, or an update with content. Whatever it repeats may
+   *   still be waiting to be stored, so the ack waits for all the room holds.
+   *   That includes an empty step 2: the server's step 1 already listed edits
+   *   this client sent on an earlier connection, stored or not.
+   * - `own`: an empty update. It adds nothing, so only what this connection sent
+   *   before it matters.
+   */
+  acknowledge(member: RoomMember, covers: "everything" | "own"): void {
+    const batch = covers === "everything" ? this.writer?.newest : undefined;
+    if (this.acks.sent(member, this.writer?.stored ?? 0, batch)) this.sendAck(member);
+  }
+
+  /** `member` pinged. Its next ack must cover everything it sent before this. */
+  pinged(member: RoomMember): void {
+    this.acks.ping(member);
+  }
+
+  /** Stops saving. Edits that aren't stored were never acknowledged. */
+  stop(): void {
+    this.writer?.stop();
+  }
+
+  private sendAck(member: RoomMember): void {
+    const stateVector = this.writer?.storedVector ?? this.stateVector();
+    member.deliver(encode({ type: "ack", stateVector }), "ack");
+  }
+
+  private evictAll(reason: LostReason): void {
+    const [code, text] =
+      reason === "deleted"
+        ? [CloseCode.RoomNotFound, "document deleted"]
+        : [CloseCode.ServiceRestart, "document moved to another server"];
+    for (const member of [...this.members]) member.evict(code, text);
   }
 }
 
 export class RoomRegistry {
   private readonly rooms = new Map<string, Room>();
   private readonly maxDocBytes: number;
+  private readonly persistence: Persistence | undefined;
 
-  constructor(maxDocBytes: number) {
+  constructor(maxDocBytes: number, persistence?: Persistence) {
     this.maxDocBytes = maxDocBytes;
+    this.persistence = persistence;
   }
 
   /** The room for `docId`, created on first use. */
   get(docId: string): Room {
     let room = this.rooms.get(docId);
     if (room === undefined) {
-      room = new Room(this.maxDocBytes);
+      // A lost room is forgotten first, so clients that reconnect get a new one.
+      room = new Room(this.maxDocBytes, docId, this.persistence, () => this.rooms.delete(docId));
       this.rooms.set(docId, room);
     }
     return room;
+  }
+
+  /** Stops every room's writes. */
+  stop(): void {
+    for (const room of this.rooms.values()) room.stop();
   }
 
   get count(): number {
