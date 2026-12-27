@@ -26,6 +26,8 @@ describe("loadConfig", () => {
       flushIntervalMs: 500,
       flushMaxBytes: 65_536,
       loadTimeoutMs: 5000,
+      compactRows: 1000,
+      compactBytes: 1_048_576,
       databaseUrl: url,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
@@ -72,8 +74,16 @@ describe("loadConfig", () => {
         SYNC_FLUSH_INTERVAL_MS: "50",
         SYNC_FLUSH_MAX_BYTES: "1024",
         SYNC_LOAD_TIMEOUT_MS: "200",
+        SYNC_COMPACT_ROWS: "10",
+        SYNC_COMPACT_BYTES: "2048",
       }),
-    ).toMatchObject({ flushIntervalMs: 50, flushMaxBytes: 1024, loadTimeoutMs: 200 });
+    ).toMatchObject({
+      flushIntervalMs: 50,
+      flushMaxBytes: 1024,
+      loadTimeoutMs: 200,
+      compactRows: 10,
+      compactBytes: 2048,
+    });
     expect(() => loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "0" })).toThrow(
       /SYNC_FLUSH_INTERVAL_MS/,
     );

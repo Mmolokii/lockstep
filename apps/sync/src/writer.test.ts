@@ -28,7 +28,10 @@ function setup(options: Partial<WriterOptions> = {}) {
     flushIntervalMs: 500,
     flushMaxBytes: 1000,
     log: { ...silentLogger, warn: record, info: record },
-    onCommit: (batch) => commits.push(batch),
+    onCommit: (batch, seq) => {
+      expect(seq).toBe(store.committed.length);
+      commits.push(batch);
+    },
     onLost: (reason) => lost.push(reason),
     random: () => 1,
     ...options,

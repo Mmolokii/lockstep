@@ -1,6 +1,7 @@
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { silentLogger } from "./log.ts";
 import { type Room, type RoomMember, RoomRegistry } from "./room.ts";
 import { HeldStore } from "./testing/held-store.ts";
 
@@ -58,18 +59,34 @@ function expectSame(a: Y.Doc, b: Y.Doc): void {
 }
 
 describe("loading", () => {
-  it("gives back the document that was in memory, for any edits, batches and delivery order", async () => {
+  it("gives back the document that was in memory, for any edits, batches, delivery order and compactions", async () => {
+    let compacted = 0;
+    const problems: string[] = [];
     let heldBack = 0;
     let manyRows = 0;
     await fc.assert(
       fc.asyncProperty(
         fc.array(step, { minLength: 10, maxLength: 80 }),
         fc.nat(),
-        async (steps, cut) => {
+        fc.constantFrom(1, 3, 1e9),
+        async (steps, cut, compactRows) => {
+          const log = {
+            ...silentLogger,
+            info: (msg: string) => void (msg === "room.compacted" && compacted++),
+            warn: (msg: string) => void problems.push(msg),
+            error: (msg: string) => void problems.push(msg),
+          };
           const store = new HeldStore();
           store.auto = true;
           const registry = () =>
-            new RoomRegistry(1_000_000, { store, flushIntervalMs: 500, flushMaxBytes: 200 });
+            new RoomRegistry(1_000_000, {
+              store,
+              flushIntervalMs: 500,
+              flushMaxBytes: 200,
+              compactRows,
+              compactBytes: 1e9,
+              log,
+            });
           const before: Room = await registry().open(DOC);
           const clients = Array.from({ length: CLIENTS }, () => {
             const doc = new Y.Doc();
@@ -110,14 +127,16 @@ describe("loading", () => {
           expectSame(after.doc, before.doc);
           expect(after).not.toBe(before);
 
-          // The same with a snapshot in place of the first rows.
-          const upto = cut % (store.committed.length + 1);
-          const state = Y.mergeUpdates([
-            Y.encodeStateAsUpdate(new Y.Doc()),
-            ...store.committed.slice(0, upto),
-          ]);
-          store.snapshot = { uptoSeq: upto, state };
-          expectSame((await registry().open(DOC)).doc, before.doc);
+          if (store.deletedUpto === 0) {
+            // The same with a snapshot in place of the first rows.
+            const upto = cut % (store.committed.length + 1);
+            const state = Y.mergeUpdates([
+              Y.encodeStateAsUpdate(new Y.Doc()),
+              ...store.committed.slice(0, upto),
+            ]);
+            store.snapshot = { uptoSeq: upto, state };
+            expectSame((await registry().open(DOC)).doc, before.doc);
+          }
 
           // What Yjs was holding back came through too: the lost update completes both.
           if (lost !== undefined) {
@@ -127,10 +146,12 @@ describe("loading", () => {
           }
         },
       ),
-      { numRuns: 200 },
+      { numRuns: 300 },
     );
     // The runs really did reach the interesting cases.
     expect(heldBack).toBeGreaterThan(5);
     expect(manyRows).toBeGreaterThan(20);
+    expect(compacted).toBeGreaterThan(50);
+    expect(problems).toEqual([]);
   }, 30_000);
 });

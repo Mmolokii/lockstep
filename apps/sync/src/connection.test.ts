@@ -775,6 +775,8 @@ describe("with storage (RFC 0002)", () => {
       store,
       flushIntervalMs: 500,
       flushMaxBytes: 50_000,
+      compactRows: 1_000,
+      compactBytes: 1_000_000,
       ...(log && { log }),
     });
   beforeEach(async () => {

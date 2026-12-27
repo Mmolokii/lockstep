@@ -154,6 +154,11 @@ A crash after step 1 leaves extra rows, which loading ignores and the next compa
 
 ADR 0008 proposed one transaction for all of it. That's equally safe against crashes, but it deletes the only other copy before anyone has read the new one.
 
+> **Changed while building it (#62):** step 2 now happens in two places. A state vector doesn't show deletions, and a crash between steps 1 and 2 would leave an unchecked snapshot that loading trusts.
+>
+> - **Before saving,** the server rebuilds the document from the encoded bytes and compares all of it: text, deletions, and edits Yjs is holding back.
+> - **While deleting,** Postgres compares the stored snapshot's SHA-256 with what was sent, in the same statement as the delete. If they differ, nothing is deleted and the snapshot is removed. This also avoids sending the snapshot back over the network.
+
 ### Eviction and drain
 
 - **Eviction (#63):** a room with no clients for **10 minutes** is flushed and freed. ADR 0010 asks for a generous delay, since reloading costs a trip to Frankfurt. Someone joining cancels it. A room that can't be flushed stays.
@@ -205,6 +210,15 @@ One run on an Apple M4 with Node 24.22.0 and Yjs 13.6.33. The document was typed
 So 1,000 rows are cheap to apply, and at two flushes a second they take over 8 minutes of non-stop typing to build up. These times leave out the network and Postgres. **They haven't been measured on the production machine,** which will be slower; #61 and #62 should record real figures. Encoding blocks every room on the server while it runs, so compaction handles one room at a time.
 
 > **Added in #61:** loading from Postgres, on the same Apple M4 with Postgres in Docker, median of 21 loads. 1,000 rows (59,363 bytes): 1.6 ms to claim and read, 1.4 ms to rebuild. 4,000 rows (240,191 bytes): 3.8 ms and 5.8 ms. In production, add two round trips to Frankfurt. That still has to be measured there.
+
+> **Added in #62:** compacting 1,000 rows, same setup, median of 7 runs.
+>
+> | Document | Snapshot | Encode | Rebuild and compare | Save | Delete |
+> |---|---|---|---|---|---|
+> | Typed text (79,622 bytes of updates) | 67,700 bytes | 1.7 ms | 3.9 ms | 3.0 ms | 1.5 ms |
+> | Near the 4 MiB limit (3,742,877 bytes) | 3,829,849 bytes | 24.8 ms | 4.5 ms | 27.5 ms | 5.0 ms |
+>
+> Only the encoding and the comparison block other rooms.
 
 ## Alternatives considered
 

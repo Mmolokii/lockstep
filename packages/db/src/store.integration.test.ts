@@ -126,6 +126,85 @@ describe("the Postgres store", () => {
     expect(await store.append(DOC, epoch, bytes(2))).toEqual({ kind: "stored", seq: 2 });
   });
 
+  describe("snapshots", () => {
+    const state = bytes(50, 51, 52);
+    const snapshots = async () =>
+      (
+        await client.query(
+          "SELECT upto_seq::int AS seq, state FROM doc_snapshots ORDER BY upto_seq",
+        )
+      ).rows.map((r) => [r.seq, ...r.state]);
+    const seqs = async () => (await rows()).map(([seq]) => seq);
+    /** A document with updates 1 to 5. */
+    const five = async () => {
+      const { epoch } = await store.load(DOC);
+      for (let i = 1; i <= 5; i++) await store.append(DOC, epoch, bytes(i));
+      return epoch;
+    };
+
+    it("deletes the updates and older snapshots it covers, and nothing newer", async () => {
+      const epoch = await five();
+      await client.query("INSERT INTO doc_snapshots VALUES ($1, 1, '\\x01')", [DOC]);
+      expect(await store.saveSnapshot(DOC, epoch, 3, state)).toBe(true);
+      expect(await seqs()).toEqual([1, 2, 3, 4, 5]);
+      expect(await store.deleteCovered(DOC, epoch, 3, state)).toEqual({
+        kind: "deleted",
+        updates: 3,
+      });
+      expect(await seqs()).toEqual([4, 5]);
+      expect(await snapshots()).toEqual([[3, 50, 51, 52]]);
+      expect(await store.append(DOC, epoch, bytes(6))).toEqual({ kind: "stored", seq: 6 });
+    });
+
+    it("leaves other documents alone", async () => {
+      const epoch = await five();
+      const other = "6d1e3f0a-2b4c-4d6e-8f10-a1b2c3d4e5f6";
+      await client.query("INSERT INTO documents (id, last_seq) VALUES ($1, 1)", [other]);
+      await client.query("INSERT INTO doc_updates VALUES ($1, 1, '\\x01')", [other]);
+      await client.query("INSERT INTO doc_snapshots VALUES ($1, 1, '\\x01')", [other]);
+      await store.saveSnapshot(DOC, epoch, 5, state);
+      await store.deleteCovered(DOC, epoch, 5, state);
+      expect(await seqs()).toEqual([1]);
+      expect(await snapshots()).toHaveLength(2);
+    });
+
+    it("deletes nothing without the snapshot", async () => {
+      const epoch = await five();
+      expect(await store.deleteCovered(DOC, epoch, 3, state)).toEqual({ kind: "refused" });
+      expect(await seqs()).toHaveLength(5);
+    });
+
+    it("removes a snapshot that isn't what was sent, and keeps every update", async () => {
+      const epoch = await five();
+      await client.query("INSERT INTO doc_snapshots VALUES ($1, 1, '\\x01')", [DOC]);
+      await store.saveSnapshot(DOC, epoch, 3, state);
+      await client.query("UPDATE doc_snapshots SET state = '\\xbad0' WHERE upto_seq = 3");
+      expect(await store.deleteCovered(DOC, epoch, 3, state)).toEqual({ kind: "mismatch" });
+      expect(await seqs()).toHaveLength(5);
+      expect(await snapshots()).toEqual([[1, 1]]);
+    });
+
+    it("refuses a server that lost the document", async () => {
+      const old = await five();
+      await store.saveSnapshot(DOC, old, 3, state);
+      await store.load(DOC);
+      expect(await store.saveSnapshot(DOC, old, 5, state)).toBe(false);
+      expect(await store.deleteCovered(DOC, old, 3, state)).toEqual({ kind: "refused" });
+      expect(await store.deleteCovered(DOC, old, 3, bytes(1))).toEqual({ kind: "refused" });
+      expect(await seqs()).toHaveLength(5);
+      expect(await snapshots()).toEqual([[3, 50, 51, 52]]);
+    });
+
+    it("never overwrites a snapshot", async () => {
+      const epoch = await five();
+      await store.saveSnapshot(DOC, epoch, 3, state);
+      await expect(store.saveSnapshot(DOC, epoch, 3, bytes(1))).rejects.toMatchObject({
+        code: "23505",
+      });
+      expect(await snapshots()).toEqual([[3, 50, 51, 52]]);
+    });
+  });
+
   it("survives losing its connections", async () => {
     const errors: Error[] = [];
     const watched = createPostgresStore({

@@ -168,6 +168,9 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `upgrade.refused` | debug | `reason`: `draining` |
 | `room.loaded` | info | `docId`, `lastSeq`, `rows`, `bytes`, `durationMs` |
 | `room.load_failed` | warn | `docId`, `error`: a Postgres or network error code. The room's clients get 1013 and retry |
+| `room.compacted` | info | `docId`, `seq`, `rows` (updates deleted), `bytes` (snapshot size), `durationMs` |
+| `room.compaction_failed` | warn | `docId`, `seq`, `error`. Nothing is lost; the room tries again after a minute or more |
+| `room.snapshot_invalid` | **error** | `docId`, `seq`, `stage`: `encoded` (the snapshot didn't rebuild the document, so it wasn't saved) or `stored` (Postgres holds different bytes, so it was removed). Every update is kept. It should never happen: report it as a bug |
 | `room.damaged` | **error** | `docId`, `seq`, `problem`: a stored update is missing or can't be read. See [A document is damaged](#a-document-is-damaged--implemented-61) |
 | `room.write_failed` | warn | `docId`, `attempt`, `bytes`, `error` (a Postgres or network error code; `42P01` means the migrations haven't run). The write is retried after up to 10 s, and nobody gets an `ack` until it succeeds |
 | `room.write_recovered` | info | `docId`, `attempts` |
