@@ -110,10 +110,16 @@ describe("against the real sync server", () => {
     a.connect();
     await until(a, synced);
     const port = server.port;
+    // Record every close as it happens: the client retries within 50 ms, and a
+    // failed retry replaces lastClose with 1006 before a slow machine reads it.
+    const closes: (number | undefined)[] = [];
+    a.subscribe((s) => {
+      if (s.status === "offline") closes.push(s.lastClose?.code);
+    });
     await server.drain();
     await server.close();
     await until(a, (s) => s.status === "offline");
-    expect(a.state.lastClose?.code).toBe(1012);
+    expect(closes[0]).toBe(1012);
 
     doc.getText("t").insert(0, "typed offline");
     expect(a.state.pending).toBe(1);
