@@ -51,9 +51,11 @@
 
 `y-protocols` sync (step 1, step 2, update) and awareness messages, plus our own control messages: `auth`, `auth-ok`, `ack`, `error`, `ping`/`pong`, `doc-meta`. Specified in [RFC 0001](docs/rfcs/0001-wire-protocol-v1.md); the reference is [docs/protocol.md](docs/protocol.md). One WebSocket per room ([ADR 0013](docs/adr/0013-one-websocket-per-room.md)), and an `ack` means the acknowledged state is durable ([ADR 0014](docs/adr/0014-ack-covers-durable-state.md)).
 
-## Persistence (_planned_, M4)
+## Persistence
 
-Append-only `doc_updates` log, batched every ~500 ms, plus periodic snapshot compaction into `doc_snapshots`. Loading a document means the latest snapshot plus every update after it. Only one instance writes each document. If a server crashes before flushing, the clients still hold the state and send it back during the next sync handshake.
+Each room appends its edits to a log in Postgres (`doc_updates`), batched about every 500 ms. The server sends an `ack` only after the batch commits, so "Synced" means stored. From time to time a checked snapshot (`doc_snapshots`) replaces the older updates, and loading a document means the latest snapshot plus every update after it ([ADR 0008](docs/adr/0008-update-log-persistence-with-snapshots.md)).
+
+Only one server may write a document. Each load raises the document's epoch, and Postgres refuses writes that carry an older one ([ADR 0018](docs/adr/0018-check-a-writer-epoch-on-every-write.md)). If a server crashes before saving, clients still hold those edits and send them back when they reconnect. The full design, with measurements, is in [RFC 0002](docs/rfcs/0002-persistence.md).
 
 ## Security model (_planned_, M5)
 
@@ -87,5 +89,6 @@ See [docs/adr/](docs/adr/).
 - [0005 One Y.Doc per file, plus a tree doc](docs/adr/0005-one-ydoc-per-file-plus-tree-doc.md)
 - [0006 Room tokens in the first socket message](docs/adr/0006-room-token-auth-for-sockets.md) _(Proposed)_
 - [0007 Redis pub/sub fan-out with a single writer](docs/adr/0007-redis-pubsub-fan-out-with-single-writer.md) _(Proposed)_
-- [0008 Update log with snapshots](docs/adr/0008-update-log-persistence-with-snapshots.md) _(Proposed)_
+- [0008 Update log with snapshots](docs/adr/0008-update-log-persistence-with-snapshots.md)
 - [0010 Hosting: Fly.io in Johannesburg, Vercel, Neon in Frankfurt](docs/adr/0010-hosting-fly-johannesburg.md)
+- [0018 A writer epoch, checked on every write](docs/adr/0018-check-a-writer-epoch-on-every-write.md)

@@ -109,6 +109,9 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 - **#65**: Postgres outages. Open documents keep working and say "Saving", others are refused and retried, and everything is saved in one write when Postgres is back. Unsaved edits are capped at 1 MiB per room; past that they're kept only in the document. Tested by stopping a real Postgres container, and by random outages in the property test
 - **#66**: a server killed (SIGKILL) before it saved anything loses nothing. The real client reconnects and brings back every edit, including those of someone who had already left. Over six crashes at different moments, everything shown as "synced" was in Postgres
 - **#67**: metrics for saving and loading: how long writes, loads and compactions take, how much is unsaved, updates read per load, failed writes, documents that couldn't be opened and why, and documents taken over by another server. Checked by scraping a real server with the local Prometheus. Dashboards and alerts come in M7
+- **#68**: [ADR 0008](docs/adr/0008-update-log-persistence-with-snapshots.md) (update log and snapshots) revised to match what was built, and accepted. New [ADR 0018](docs/adr/0018-check-a-writer-epoch-on-every-write.md): every write checks that this server is still the document's writer
+
+**Left before M4 is done:** its exit test. Documents must survive a restart of everything, Postgres and the sync server together, with no browser left to refill them
 
 ## Known issues
 
