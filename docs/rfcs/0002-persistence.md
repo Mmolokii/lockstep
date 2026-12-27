@@ -204,6 +204,8 @@ One run on an Apple M4 with Node 24.22.0 and Yjs 13.6.33. The document was typed
 
 So 1,000 rows are cheap to apply, and at two flushes a second they take over 8 minutes of non-stop typing to build up. These times leave out the network and Postgres. **They haven't been measured on the production machine,** which will be slower; #61 and #62 should record real figures. Encoding blocks every room on the server while it runs, so compaction handles one room at a time.
 
+> **Added in #61:** loading from Postgres, on the same Apple M4 with Postgres in Docker, median of 21 loads. 1,000 rows (59,363 bytes): 1.6 ms to claim and read, 1.4 ms to rebuild. 4,000 rows (240,191 bytes): 3.8 ms and 5.8 ms. In production, add two round trips to Frankfurt. That still has to be measured there.
+
 ## Alternatives considered
 
 ### Send the `ack` before the write

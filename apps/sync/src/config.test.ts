@@ -25,6 +25,7 @@ describe("loadConfig", () => {
       metricsHost: "127.0.0.1",
       flushIntervalMs: 500,
       flushMaxBytes: 65_536,
+      loadTimeoutMs: 5000,
       databaseUrl: url,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
@@ -66,8 +67,13 @@ describe("loadConfig", () => {
 
   it("reads the storage settings", () => {
     expect(
-      loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "50", SYNC_FLUSH_MAX_BYTES: "1024" }),
-    ).toMatchObject({ flushIntervalMs: 50, flushMaxBytes: 1024 });
+      loadConfig({
+        ...base,
+        SYNC_FLUSH_INTERVAL_MS: "50",
+        SYNC_FLUSH_MAX_BYTES: "1024",
+        SYNC_LOAD_TIMEOUT_MS: "200",
+      }),
+    ).toMatchObject({ flushIntervalMs: 50, flushMaxBytes: 1024, loadTimeoutMs: 200 });
     expect(() => loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "0" })).toThrow(
       /SYNC_FLUSH_INTERVAL_MS/,
     );

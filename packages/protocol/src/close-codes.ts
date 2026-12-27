@@ -7,7 +7,7 @@ export const CloseCode = {
   /** Sent by the `ws` library for a frame above its `maxPayload`; clients treat it as TooLarge. */
   MessageTooBig: 1009,
   ServiceRestart: 1012,
-  /** Slow consumer: the server's send buffer for this socket passed its limit. */
+  /** Slow consumer (the server's send buffer passed its limit), or the document couldn't be loaded. */
   TryAgainLater: 1013,
   MalformedMessage: 4400,
   InvalidToken: 4401,

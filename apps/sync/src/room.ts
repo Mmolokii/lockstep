@@ -9,6 +9,7 @@ import {
 import * as Y from "yjs";
 import { AckLedger } from "./acks.ts";
 import { type Logger, silentLogger } from "./log.ts";
+import { DamagedDocumentError, restore } from "./restore.ts";
 import { type LostReason, RoomWriter } from "./writer.ts";
 
 /** What a room needs from a connection: somewhere to send frames. */
@@ -27,15 +28,24 @@ export interface Persistence {
   readonly log?: Logger;
 }
 
+/** A loaded document, and what its room needs to save it. */
+export interface SavedRoom extends Persistence {
+  readonly docId: string;
+  readonly doc: Y.Doc;
+  readonly epoch: number;
+  /** Runs when this server may no longer write the document. */
+  readonly onLost: () => void;
+}
+
 /**
  * One document's in-memory state and the connections editing it.
  *
  * With persistence, updates are saved in batches and acknowledged once they're
- * stored (RFC 0002). Loading a saved document (#61) and idle eviction (#63)
- * come later; until then a restarted server gets its rooms back from clients.
+ * stored (RFC 0002). Rooms stay open for the life of the process until idle
+ * eviction (#63).
  */
 export class Room {
-  readonly doc = new Y.Doc();
+  readonly doc: Y.Doc;
   readonly maxDocBytes: number;
   private readonly members = new Set<RoomMember>();
   /** The encoded document size at the last exact measurement. */
@@ -47,21 +57,20 @@ export class Room {
   private readonly acks = new AckLedger<RoomMember>();
   private readonly writer: RoomWriter | undefined;
 
-  /** `onLost` runs when this server may no longer write the document. */
-  constructor(maxDocBytes: number, docId = "", persistence?: Persistence, onLost?: () => void) {
+  /** Without `saved`, the document starts empty and lives only in memory. */
+  constructor(maxDocBytes: number, saved?: SavedRoom) {
     this.maxDocBytes = maxDocBytes;
+    this.doc = saved?.doc ?? new Y.Doc();
     this.writer =
-      persistence &&
+      saved &&
       new RoomWriter({
-        ...persistence,
-        docId,
-        doc: this.doc,
-        log: persistence.log ?? silentLogger,
+        ...saved,
+        log: saved.log ?? silentLogger,
         onCommit: (batch) => {
           for (const member of this.acks.stored(batch)) this.sendAck(member);
         },
         onLost: (reason) => {
-          onLost?.();
+          saved.onLost();
           this.evictAll(reason);
         },
       });
@@ -236,6 +245,8 @@ export class Room {
 
 export class RoomRegistry {
   private readonly rooms = new Map<string, Room>();
+  /** Loads in progress, so everyone joining meanwhile shares one. */
+  private readonly loading = new Map<string, Promise<Room>>();
   private readonly maxDocBytes: number;
   private readonly persistence: Persistence | undefined;
 
@@ -244,15 +255,70 @@ export class RoomRegistry {
     this.persistence = persistence;
   }
 
-  /** The room for `docId`, created on first use. */
+  /**
+   * The room for `docId`, at once if it's in memory. Otherwise it's loaded from
+   * storage; the promise rejects if that fails, and the next call tries again.
+   *
+   * A slow load is never abandoned for a second one. Loading makes this server
+   * the document's writer, so two loads would take that role from each other.
+   */
+  open(docId: string): Room | Promise<Room> {
+    const room = this.rooms.get(docId);
+    if (room !== undefined) return room;
+    if (this.persistence === undefined) return this.get(docId);
+    let loading = this.loading.get(docId);
+    if (loading === undefined) {
+      loading = this.load(docId, this.persistence).finally(() => this.loading.delete(docId));
+      this.loading.set(docId, loading);
+    }
+    return loading;
+  }
+
+  /** A room that's already in memory. Without storage, it's created on first use. */
   get(docId: string): Room {
     let room = this.rooms.get(docId);
     if (room === undefined) {
-      // A lost room is forgotten first, so clients that reconnect get a new one.
-      room = new Room(this.maxDocBytes, docId, this.persistence, () => this.rooms.delete(docId));
+      if (this.persistence !== undefined) throw new Error("the room isn't loaded");
+      room = new Room(this.maxDocBytes);
       this.rooms.set(docId, room);
     }
     return room;
+  }
+
+  private async load(docId: string, persistence: Persistence): Promise<Room> {
+    const log = persistence.log ?? silentLogger;
+    const startedAt = performance.now();
+    try {
+      const saved = await persistence.store.load(docId);
+      const room = new Room(this.maxDocBytes, {
+        ...persistence,
+        docId,
+        doc: restore(saved),
+        epoch: saved.epoch,
+        // Forgotten before its clients are closed, so when they reconnect it's loaded again.
+        onLost: () => this.rooms.delete(docId),
+      });
+      this.rooms.set(docId, room);
+      log.info("room.loaded", {
+        docId,
+        lastSeq: saved.lastSeq,
+        rows: saved.updates.length,
+        bytes: saved.updates.reduce(
+          (n, u) => n + u.update.length,
+          saved.snapshot?.state.length ?? 0,
+        ),
+        durationMs: Math.round(performance.now() - startedAt),
+      });
+      return room;
+    } catch (error) {
+      if (error instanceof DamagedDocumentError) {
+        log.error("room.damaged", { docId, seq: error.seq, problem: error.message });
+      } else {
+        const { code, name } = error as { code?: string; name?: string };
+        log.warn("room.load_failed", { docId, error: code ?? name });
+      }
+      throw error;
+    }
   }
 
   /** Stops every room's writes. */

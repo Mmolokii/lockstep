@@ -28,6 +28,8 @@ export interface SyncServerOptions {
   flushIntervalMs?: number;
   /** A room writes at once when this many bytes are waiting. */
   flushMaxBytes?: number;
+  /** How long a client waits for its document to load. */
+  loadTimeoutMs?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
   slowConsumerGraceMs?: number;
   /**
@@ -78,7 +80,7 @@ export interface SyncServer {
   close(): Promise<void>;
 }
 
-/** Defaults from RFC 0001, and RFC 0002 for the flush settings. */
+/** Defaults from RFC 0001, and RFC 0002 for the storage settings. */
 export const DEFAULTS = {
   authTimeoutMs: 5_000,
   maxMessageBytes: 4 * 1024 * 1024,
@@ -89,6 +91,7 @@ export const DEFAULTS = {
   slowConsumerGraceMs: 1_000,
   flushIntervalMs: 500,
   flushMaxBytes: 64 * 1024,
+  loadTimeoutMs: 5_000,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
 } as const;
@@ -218,6 +221,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       ratePerSecond,
       rateBurst,
       maxBufferedBytes,
+      loadTimeoutMs: options.loadTimeoutMs ?? DEFAULTS.loadTimeoutMs,
       onClose: (code, reason) => options.onConnectionClosed?.({ docId, code, reason }),
       peer: {
         send: (frame) => ws.send(frame),

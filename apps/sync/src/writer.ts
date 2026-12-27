@@ -9,6 +9,8 @@ export interface WriterOptions {
   readonly docId: string;
   readonly doc: Y.Doc;
   readonly store: DocumentStore;
+  /** From loading the document: the store refuses writes once a newer one exists. */
+  readonly epoch: number;
   /** How long the first unsaved update may wait. */
   readonly flushIntervalMs: number;
   /** Flush at once when this many bytes are waiting. */
@@ -42,8 +44,7 @@ export class RoomWriter {
   /** The batch that new updates join. */
   private open = 1;
   private committed = 0;
-  private vector = Y.encodeStateVector(new Y.Doc());
-  private epoch: number | undefined;
+  private vector: Uint8Array;
   private writing = false;
   /** The interval ran out while another batch was being written. */
   private overdue = false;
@@ -53,6 +54,8 @@ export class RoomWriter {
 
   constructor(options: WriterOptions) {
     this.options = options;
+    // The document was just loaded, so all of it is stored.
+    this.vector = Y.encodeStateVector(options.doc);
   }
 
   /** The newest batch that is stored; 0 before the first. */
@@ -106,13 +109,12 @@ export class RoomWriter {
 
   /** Writes one batch, retrying until it's stored, refused or stopped. */
   private async write(batch: number, updates: Uint8Array[], vector: Uint8Array): Promise<void> {
-    const { docId, store, log } = this.options;
+    const { docId, store, epoch, log } = this.options;
     const update = updates.length === 1 ? (updates[0] as Uint8Array) : Y.mergeUpdates(updates);
     for (let attempt = 0; !this.stopped; attempt++) {
       try {
-        this.epoch ??= (await store.claim(docId)).epoch;
         // A retry may store the same bytes twice, if only the answer was lost. Yjs ignores that.
-        const result = await store.append(docId, this.epoch, update);
+        const result = await store.append(docId, epoch, update);
         if (this.stopped) return;
         if (result.kind !== "stored") {
           this.stop();

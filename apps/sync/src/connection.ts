@@ -39,6 +39,8 @@ export interface ConnectionOptions {
   maxMessageBytes: number;
   /** Slow-consumer threshold: past this many queued bytes, close with 1013 (#36). */
   maxBufferedBytes: number;
+  /** How long to wait for the document to load before closing with 1013. */
+  loadTimeoutMs: number;
   ratePerSecond: number;
   rateBurst: number;
   /** Milliseconds, for the rate limiter; injectable for tests. */
@@ -56,6 +58,8 @@ const ROUTINE_CLOSES: ReadonlySet<number> = new Set([CloseCode.Normal, CloseCode
 
 type State =
   | { kind: "awaiting-auth"; timer: ReturnType<typeof setTimeout> }
+  /** Authenticated, and waiting for the document to load. */
+  | { kind: "loading"; timer: ReturnType<typeof setTimeout> }
   | {
       kind: "open";
       room: Room;
@@ -172,6 +176,14 @@ export class Connection {
       this.authenticate(message.token, message.traceId);
       return message.type;
     }
+    if (state.kind === "loading") {
+      const again = message.type === "auth";
+      this.close(
+        again ? CloseCode.MalformedMessage : CloseCode.InvalidToken,
+        again ? "second auth" : "message before auth-ok",
+      );
+      return message.type;
+    }
     this.handle(message, state);
     return message.type;
   }
@@ -242,11 +254,38 @@ export class Connection {
       role: verified.claims.role,
       traceId: traceId === "" ? undefined : traceId,
     });
-    const room = this.options.rooms.get(this.options.docId);
     this.leave();
-    this.state = { kind: "open", room, role: verified.claims.role, sentDocMeta: false };
+    const room = this.options.rooms.open(this.options.docId);
+    if (room instanceof Promise) this.waitFor(room, verified.claims.role);
+    else this.enter(room, verified.claims.role);
+  }
+
+  /** Enters the room once it's loaded. If that fails or takes too long, the client retries later. */
+  private waitFor(room: Promise<Room>, role: TokenRole): void {
+    const timer = setTimeout(
+      () => this.close(CloseCode.TryAgainLater, "document load timed out"),
+      this.options.loadTimeoutMs,
+    );
+    this.state = { kind: "loading", timer };
+    room.then(
+      (loaded) => {
+        if (this.state.kind !== "loading") return;
+        clearTimeout(timer);
+        this.enter(loaded, role);
+      },
+      () => {
+        // The registry has logged why.
+        if (this.state.kind === "loading") {
+          this.close(CloseCode.TryAgainLater, "document unavailable");
+        }
+      },
+    );
+  }
+
+  private enter(room: Room, tokenRole: TokenRole): void {
+    this.state = { kind: "open", room, role: tokenRole, sentDocMeta: false };
     room.join(this);
-    const role = verified.claims.role === "editor" ? Role.Editor : Role.Viewer;
+    const role = tokenRole === "editor" ? Role.Editor : Role.Viewer;
     this.send({ type: "auth-ok", protocolVersion: PROTOCOL_VERSION, role });
     this.send({ type: "sync-step1", stateVector: room.stateVector() });
     const presence = room.presenceSnapshot();
@@ -409,7 +448,9 @@ export class Connection {
   }
 
   private leave(): void {
-    if (this.state.kind === "awaiting-auth") clearTimeout(this.state.timer);
+    if (this.state.kind === "awaiting-auth" || this.state.kind === "loading") {
+      clearTimeout(this.state.timer);
+    }
     if (this.state.kind === "open") this.state.room.leave(this);
   }
 
