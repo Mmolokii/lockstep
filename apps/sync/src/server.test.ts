@@ -4,6 +4,7 @@ import { CloseCode, encodeAwarenessUpdate, parseAwarenessUpdate } from "@lockste
 import { afterEach, describe, expect, it } from "vitest";
 import { roomIdFromPath, type SyncServer, startSyncServer } from "./server.ts";
 import { connectClient } from "./testing/client.ts";
+import { HeldStore } from "./testing/held-store.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { connectStalledClient } from "./testing/stalled-client.ts";
 import { createTokenVerifier } from "./tokens.ts";
@@ -269,6 +270,133 @@ describe("graceful drain (#38)", () => {
     const first = server.drain();
     expect(server.drain()).toBe(first);
     expect(await first).toMatchObject({ clients: 0, terminated: 0 });
+  });
+});
+
+describe("a drain with storage (#64)", () => {
+  const OTHER = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+  let store: HeldStore;
+  /** A server that saves only when asked, and a client in `docId`. */
+  async function start() {
+    store = new HeldStore();
+    server = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 60_000 });
+    return server;
+  }
+  async function join(docId = DOC) {
+    const port = server?.port as number;
+    const client = connectClient({ port, docId, token: tokenFor(keys, docId) });
+    await client.handshake;
+    return client;
+  }
+  const textOf = (c: Awaited<ReturnType<typeof join>>) => c.doc.getText("content");
+  const typed = async (c: Awaited<ReturnType<typeof join>>, docId: string, text: string) => {
+    textOf(c).insert(0, text);
+    const room = server?.rooms.get(docId);
+    await eventually(
+      () => room?.doc.getText("content").toString() === textOf(c).toString(),
+      "the edit to arrive",
+    );
+  };
+  const saves = (count: number) => eventually(() => store.held.length === count, `${count} saves`);
+
+  it("saves a room, sends the ack, and only then closes its clients", async () => {
+    const { drain } = await start();
+    const client = await join();
+    await typed(client, DOC, "unsaved");
+    expect(client.isSynced()).toBe(false);
+    let closed = false;
+    void client.closed.then(() => {
+      closed = true;
+    });
+    const drained = drain(2_000);
+    await saves(1);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(closed).toBe(false);
+    await store.only.commit();
+    expect((await client.closed).code).toBe(1012);
+    expect(client.isSynced()).toBe(true);
+    expect(await drained).toMatchObject({ clients: 1, terminated: 0, unsavedRooms: 0 });
+  });
+
+  it("doesn't make one room's clients wait for another room", async () => {
+    const { drain } = await start();
+    const [a, b] = [await join(), await join(OTHER)];
+    await typed(a, DOC, "slow");
+    const started = performance.now();
+    const drained = drain(4_000);
+    expect((await b.closed).code).toBe(1012);
+    // Well before the drain gives up on saving and closes everyone.
+    expect(performance.now() - started).toBeLessThan(1_000);
+    await store.only.commit();
+    expect((await a.closed).code).toBe(1012);
+    await drained;
+  });
+
+  it("saves an edit that arrives during the save, though it's too late to acknowledge", async () => {
+    const { drain } = await start();
+    const client = await join();
+    await typed(client, DOC, "one ");
+    const drained = drain(2_000);
+    await saves(1);
+    await typed(client, DOC, "two ");
+    await store.only.commit();
+    expect((await client.closed).code).toBe(1012);
+    expect(client.isSynced()).toBe(false);
+    await saves(1);
+    await store.only.commit();
+    expect(await drained).toMatchObject({ unsavedRooms: 0 });
+    expect(store.committed).toHaveLength(2);
+  });
+
+  it("stays within its budget when storage is stuck, and closes clients cleanly", async () => {
+    const { drain } = await start();
+    const client = await join();
+    await typed(client, DOC, "unsaved");
+    const BUDGET = 400;
+    const result = await drain(BUDGET);
+    expect(result).toMatchObject({ clients: 1, terminated: 0, unsavedRooms: 1 });
+    expect(result.durationMs).toBeLessThan(BUDGET + 100);
+    // 1012, not 1006: the client reconnects at once and brings its edit along.
+    expect((await client.closed).code).toBe(1012);
+    expect(client.isSynced()).toBe(false);
+  });
+
+  it("closes a client that is still waiting for its document", async () => {
+    const { drain, port } = await start();
+    store.loadGate = new Promise(() => undefined);
+    const waiting = connectClient({ port, docId: DOC, token: tokenFor(keys, DOC) });
+    await eventually(() => store.epoch === 1, "the load to start");
+    const result = await drain(2_000);
+    expect((await waiting.closed).code).toBe(1012);
+    expect(result.durationMs).toBeLessThan(1_000);
+  });
+
+  it("saves rooms that nobody is in any more", async () => {
+    const { drain } = await start();
+    const client = await join();
+    await typed(client, DOC, "left behind");
+    client.close();
+    await eventually(() => server?.socketCount() === 0, "the client to leave");
+    store.auto = true;
+    expect(await drain(2_000)).toMatchObject({ clients: 0, unsavedRooms: 0 });
+    expect(store.committed).toHaveLength(1);
+  });
+
+  it("doesn't start a compaction", async () => {
+    store = new HeldStore();
+    server = await startSyncServer({
+      port: 0,
+      verifier,
+      store,
+      flushIntervalMs: 60_000,
+      compactRows: 1,
+    });
+    const client = await join();
+    await typed(client, DOC, "x");
+    store.auto = true;
+    await server.drain(2_000);
+    expect(store.committed).toHaveLength(1);
+    expect(store.snapshot).toBeUndefined();
   });
 });
 

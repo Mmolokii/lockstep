@@ -138,15 +138,16 @@ pnpm --filter @lockstep/db migrate
 SIGTERM (or SIGINT) triggers a drain:
 
 1. Stop accepting WebSockets: new upgrades get `503`. HTTP stays up, so `/readyz` answers `503 {"ready":false,"reason":"draining"}` and load balancers stop routing ([ADR 0012](adr/0012-readiness-ignores-shared-dependencies.md)). The listener closes when the drain finishes.
-2. Close every client with **1012** `server restarting`. Clients reconnect at once, with jitter, and the handshake resyncs them.
-3. Destroy any socket that hasn't closed by `SYNC_DRAIN_BUDGET_MS` (default 4,000 ms). That's a client that has stopped reading.
-4. Exit 0.
+2. Save every room to Postgres, and send the acks.
+3. Close each client with **1012** `server restarting` once its room is saved, or after three quarters of the budget if saving is slow. Clients reconnect at once, with jitter, and the handshake resyncs them.
+4. Destroy any socket that hasn't closed by `SYNC_DRAIN_BUDGET_MS` (default 4,000 ms). That's a client that has stopped reading.
+5. Exit 0.
 
-The log shows `{"msg":"draining","signal":…,"budgetMs":…}`, then `{"msg":"drained","clients":N,"terminated":N,"durationMs":N}`. A non-zero `terminated` means some clients didn't take their close frame in time.
+The log shows `{"msg":"draining","signal":…,"budgetMs":…}`, then `{"msg":"drained","clients":N,"terminated":N,"unsavedRooms":N,"durationMs":N}`. A non-zero `terminated` means some clients didn't take their close frame in time.
+
+A non-zero `unsavedRooms` makes `drained` a warning: that many rooms had edits Postgres didn't store in time. No client was told they were saved, so clients that come back bring them along. Only someone who never reconnects can lose them. Look for `room.write_failed` just before it.
 
 **Set the platform's kill timeout above the budget** (Fly: `kill_timeout`, #53), or the platform kills the process mid-drain. Clients then see 1006 instead of 1012, and the reconnect still works, but with backoff instead of at once.
-
-From M4, the drain also flushes every room to Postgres before closing (#64).
 
 Measured on Apple M4, localhost, two clients: SIGTERM to exit in 3.3–4.4 ms over 5 runs; the drain itself ~1 ms.
 
@@ -178,7 +179,7 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `room.write_refused` | warn | `docId`, `reason`: `superseded` (another server took the document over) or `deleted`. The room's clients are closed |
 | `db.connection_lost` | warn | `error`: an idle database connection failed. The next write opens a new one |
 | `storage.memory_only` | warn | `SYNC_STORAGE=memory`: documents are lost on restart. Never expected in production |
-| `draining`, `drained` | info | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
+| `draining`, `drained` | info (`drained` is warn if a room wasn't saved) | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
 
 **What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.
 

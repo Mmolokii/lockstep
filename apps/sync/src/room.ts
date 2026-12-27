@@ -118,14 +118,14 @@ export class Room {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       this.expired = true;
-      this.writer?.flush();
+      void this.save();
       this.freeIfStored();
     }, this.saved.roomIdleMs);
   }
 
   /** A room with unsaved edits stays, and is freed when they're stored. */
   private freeIfStored(): void {
-    if (this.writer === undefined || this.writer.newest > this.writer.stored) return;
+    if (this.unsaved) return;
     this.stop();
     this.doc.destroy();
     this.saved?.onIdle();
@@ -271,6 +271,21 @@ export class Room {
     this.acks.ping(member);
   }
 
+  /** Stores everything held now, at once. Resolves when that's done, or saving has stopped. */
+  save(): Promise<void> {
+    return this.writer?.save() ?? Promise.resolve();
+  }
+
+  /** Whether some edits exist only in memory. Always false without storage. */
+  get unsaved(): boolean {
+    return this.writer !== undefined && this.writer.newest > this.writer.stored;
+  }
+
+  /** Starts no more compactions: a drain has better uses for its time. */
+  stopCompacting(): void {
+    this.compactor?.stop();
+  }
+
   /** Stops saving, and every timer. Edits that aren't stored were never acknowledged. */
   stop(): void {
     this.stopped = true;
@@ -379,6 +394,20 @@ export class RoomRegistry {
       }
       throw error;
     }
+  }
+
+  /** For a drain: stores what every room holds now. See `Room.save`. */
+  async save(): Promise<void> {
+    await Promise.all([...this.rooms.values()].map((room) => room.save()));
+  }
+
+  stopCompacting(): void {
+    for (const room of this.rooms.values()) room.stopCompacting();
+  }
+
+  /** How many rooms hold edits that exist only in memory. */
+  get unsavedCount(): number {
+    return [...this.rooms.values()].filter((room) => room.unsaved).length;
   }
 
   /** Stops every room's writes and timers. */
