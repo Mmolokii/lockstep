@@ -1,5 +1,6 @@
 import type { Config } from "./config.ts";
 import type { Check } from "./report.ts";
+import { malformedMessage } from "./scenarios/malformed-message.ts";
 import { offlineMerge } from "./scenarios/offline-merge.ts";
 import { syncTwoClients } from "./scenarios/sync-two-clients.ts";
 import type { Teardown } from "./teardown.ts";
@@ -108,7 +109,8 @@ export const scenarios: readonly Scenario[] = [
     ],
     requires: ["apps/sync", "packages/protocol"],
     issue: 102,
-    status: "pending",
+    status: "active",
+    run: malformedMessage,
   },
   {
     name: "smoke",

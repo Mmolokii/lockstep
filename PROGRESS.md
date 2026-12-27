@@ -88,6 +88,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#47**: production sync image. A multi-stage Dockerfile puts only the esbuild bundle on Node 24 Alpine (pinned by digest), running as uid 1000. Compose runs it on request (`pnpm sync:up`) with a read-only filesystem and no capabilities, and Prometheus finds it by DNS. `pnpm check:image`, also a CI step, syncs two clients through the real container, waits for the scrape, and checks that stopping it closes clients with 1012 and exits 0
 - **#100**: `verify sync-two-clients` is active. Two production sync clients, against the sync server running as its own process, make 25 rounds of concurrent inserts at one position. It checks byte-identical state, acks read from the wire rather than from the client's own status, and a third client that joins afterwards
 - **#101**: `verify offline-merge` is active. Over 8 rounds, one client goes offline, both sides add and delete lines, and it reconnects. It checks the merged document against the exact set of lines that must survive, that the handshake repeats nothing either side already had, and that the client returns to synced on a covering ack
+- **#102**: `verify malformed-message` is active. 125 sockets each send one bad frame (random, truncated, text, oversized, or carrying a broken update) to a real server process. Each is closed with the right code, and after every one the server still answers `/healthz` and a healthy client's edit is still relayed and acknowledged
 
 ## Known issues
 
