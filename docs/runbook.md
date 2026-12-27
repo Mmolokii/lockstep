@@ -57,6 +57,22 @@ Open http://127.0.0.1:3000/scratch, press **New shared document**, and open that
 - **Room not found** or **Sync error** in the header usually means the two servers have different keys: rerun `pnpm keys:dev --force` and restart both.
 - If the page says shared rooms are off, `LOCKSTEP_ANONYMOUS_TOKENS=1` isn't set for the web server.
 
+## Run the sync server's production image · _implemented (#47)_
+
+[apps/sync/Dockerfile](../apps/sync/Dockerfile) holds the esbuild bundle on Node 24 Alpine and runs as uid 1000. Compose starts it only on request, because it uses the same port (4444) as the dev server. It needs the public keys that `pnpm keys:dev` writes to `.env`:
+
+```bash
+pnpm sync:up
+```
+
+`pnpm infra:down` stops it with the rest of the stack. Prometheus finds it by DNS while it runs: `up{job="sync",runs_in="container"}`. A server started from source has `runs_in="host"`.
+
+**Check the image:** `pnpm check:image` builds it, runs it in Compose, syncs two clients through it, waits for Prometheus to scrape it, then stops it and expects 1012 closes and exit 0. CI runs the same command.
+
+- The metrics port (9464) isn't published by Compose. Don't publish it anywhere: `/metrics` has no authentication.
+- Pass only `ROOM_TOKEN_PUBLIC_KEYS` to the container, never the private key.
+- The base image is pinned by digest, and Dependabot updates it. The Node major follows `.nvmrc` and is changed by hand.
+
 ## CI failed on my PR
 
 1. Find the failing step's name in the PR checks. Every `ci.yml` step is a single `pnpm` command.
