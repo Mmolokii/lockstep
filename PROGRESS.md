@@ -89,6 +89,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#100**: `verify sync-two-clients` is active. Two production sync clients, against the sync server running as its own process, make 25 rounds of concurrent inserts at one position. It checks byte-identical state, acks read from the wire rather than from the client's own status, and a third client that joins afterwards
 - **#101**: `verify offline-merge` is active. Over 8 rounds, one client goes offline, both sides add and delete lines, and it reconnects. It checks the merged document against the exact set of lines that must survive, that the handshake repeats nothing either side already had, and that the client returns to synced on a covering ack
 - **#102**: `verify malformed-message` is active. 125 sockets each send one bad frame (random, truncated, text, oversized, or carrying a broken update) to a real server process. Each is closed with the right code, and after every one the server still answers `/healthz` and a healthy client's edit is still relayed and acknowledged
+- **#48**: clients survive a server restart. `restart.integration.test.ts` stops the real server process while two people are typing, once with SIGTERM (a deploy) and once with SIGKILL (a crash), and starts an empty one on the same port. Every word comes back from the clients, including those of someone who had already left, and a word deleted during the outage stays deleted
 
 ## Known issues
 
