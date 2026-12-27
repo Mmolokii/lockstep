@@ -14,9 +14,13 @@
     "test:coverage": "vitest run --coverage"
   },
   "devDependencies": {
+    "@lockstep/protocol": "workspace:*",
+    "@lockstep/sync": "workspace:*",
+    "@lockstep/sync-client": "workspace:*",
     "@types/node": "^24.19.3",
     "@vitest/coverage-v8": "5.1.2",
     "typescript": "7.0.2",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yjs": "13.6.33"
   }
 }
