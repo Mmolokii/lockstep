@@ -8,6 +8,7 @@ import {
 } from "@lockstep/protocol";
 import * as Y from "yjs";
 import { AckLedger } from "./acks.ts";
+import { CompactionQueue, Compactor } from "./compactor.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import { DamagedDocumentError, restore } from "./restore.ts";
 import { type LostReason, RoomWriter } from "./writer.ts";
@@ -25,6 +26,8 @@ export interface Persistence {
   readonly store: DocumentStore;
   readonly flushIntervalMs: number;
   readonly flushMaxBytes: number;
+  readonly compactRows: number;
+  readonly compactBytes: number;
   readonly log?: Logger;
 }
 
@@ -33,6 +36,10 @@ export interface SavedRoom extends Persistence {
   readonly docId: string;
   readonly doc: Y.Doc;
   readonly epoch: number;
+  /** How many updates were loaded on top of the snapshot, and their size. */
+  readonly rows: number;
+  readonly bytes: number;
+  readonly queue: CompactionQueue;
   /** Runs when this server may no longer write the document. */
   readonly onLost: () => void;
 }
@@ -56,20 +63,25 @@ export class Room {
   private announcedBytes: number;
   private readonly acks = new AckLedger<RoomMember>();
   private readonly writer: RoomWriter | undefined;
+  private readonly compactor: Compactor | undefined;
 
   /** Without `saved`, the document starts empty and lives only in memory. */
   constructor(maxDocBytes: number, saved?: SavedRoom) {
     this.maxDocBytes = maxDocBytes;
     this.doc = saved?.doc ?? new Y.Doc();
+    const log = saved?.log ?? silentLogger;
+    this.compactor = saved && new Compactor({ ...saved, log });
     this.writer =
       saved &&
       new RoomWriter({
         ...saved,
-        log: saved.log ?? silentLogger,
-        onCommit: (batch) => {
+        log,
+        onCommit: (batch, seq, bytes) => {
           for (const member of this.acks.stored(batch)) this.sendAck(member);
+          this.compactor?.stored(seq, bytes);
         },
         onLost: (reason) => {
+          this.compactor?.stop();
           saved.onLost();
           this.evictAll(reason);
         },
@@ -227,6 +239,7 @@ export class Room {
   /** Stops saving. Edits that aren't stored were never acknowledged. */
   stop(): void {
     this.writer?.stop();
+    this.compactor?.stop();
   }
 
   private sendAck(member: RoomMember): void {
@@ -247,6 +260,7 @@ export class RoomRegistry {
   private readonly rooms = new Map<string, Room>();
   /** Loads in progress, so everyone joining meanwhile shares one. */
   private readonly loading = new Map<string, Promise<Room>>();
+  private readonly queue = new CompactionQueue();
   private readonly maxDocBytes: number;
   private readonly persistence: Persistence | undefined;
 
@@ -290,11 +304,16 @@ export class RoomRegistry {
     const startedAt = performance.now();
     try {
       const saved = await persistence.store.load(docId);
+      const rows = saved.updates.length;
+      const bytes = saved.updates.reduce((n, u) => n + u.update.length, 0);
       const room = new Room(this.maxDocBytes, {
         ...persistence,
         docId,
         doc: restore(saved),
         epoch: saved.epoch,
+        rows,
+        bytes,
+        queue: this.queue,
         // Forgotten before its clients are closed, so when they reconnect it's loaded again.
         onLost: () => this.rooms.delete(docId),
       });
@@ -302,11 +321,8 @@ export class RoomRegistry {
       log.info("room.loaded", {
         docId,
         lastSeq: saved.lastSeq,
-        rows: saved.updates.length,
-        bytes: saved.updates.reduce(
-          (n, u) => n + u.update.length,
-          saved.snapshot?.state.length ?? 0,
-        ),
+        rows,
+        bytes: bytes + (saved.snapshot?.state.length ?? 0),
         durationMs: Math.round(performance.now() - startedAt),
       });
       return room;

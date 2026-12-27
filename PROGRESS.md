@@ -103,6 +103,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 - **#59**: `packages/db`, the Postgres schema from RFC 0002 and its first migration. CI applies migrations before the integration tests. The migrator refuses an edited migration and one that would be skipped, both of which Drizzle ignores silently, and overlapping deploys wait for each other. `check:migrations` now runs on every PR and also refuses changes to merged migrations
 - **#60**: the write path. Rooms save edits in batches, one transaction each, and `ack` only after the commit. A server that has lost a document can't write it. Building it turned up a second way to show "synced" too early (reconnecting before a flush), now closed and noted in RFC 0002. A drain doesn't flush yet (#64)
 - **#61**: the load path. A restarted server opens a document from Postgres exactly as it was, checked by a property test over random edits, batches, reordering and lost messages, and by a restart against real Postgres. A document with a missing or unreadable update is refused (1013) and logged as an error, never opened
+- **#62**: compaction. After 1,000 updates or 1 MiB, a snapshot replaces them. It's rebuilt and compared before it's saved, and Postgres deletes the updates only if the stored copy's checksum matches. Tests kill a real server process at five points around the two writes, and the document always loads back complete
 
 ## Known issues
 

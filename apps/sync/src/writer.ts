@@ -16,8 +16,8 @@ export interface WriterOptions {
   /** Flush at once when this many bytes are waiting. */
   readonly flushMaxBytes: number;
   readonly log: Logger;
-  /** A batch is in the store. `batch` counts from 1. */
-  readonly onCommit: (batch: number) => void;
+  /** A batch is in the store. `batch` counts from 1; `seq` is its number in the document. */
+  readonly onCommit: (batch: number, seq: number, bytes: number) => void;
   /** The store refused the write for good. Called once, and nothing is written afterwards. */
   readonly onLost: (reason: LostReason) => void;
   /** Jitter for retries, in [0, 1). */
@@ -126,7 +126,7 @@ export class RoomWriter {
         this.committed = batch;
         this.vector = vector;
         this.writing = false;
-        this.options.onCommit(batch);
+        this.options.onCommit(batch, result.seq, update.length);
         if (this.overdue || this.bufferedBytes >= this.options.flushMaxBytes) this.flush();
         return;
       } catch (error) {

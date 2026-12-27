@@ -28,6 +28,9 @@ export interface SyncServerOptions {
   flushIntervalMs?: number;
   /** A room writes at once when this many bytes are waiting. */
   flushMaxBytes?: number;
+  /** Replace updates with a snapshot after this many, or this many bytes of them. */
+  compactRows?: number;
+  compactBytes?: number;
   /** How long a client waits for its document to load. */
   loadTimeoutMs?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
@@ -91,6 +94,8 @@ export const DEFAULTS = {
   slowConsumerGraceMs: 1_000,
   flushIntervalMs: 500,
   flushMaxBytes: 64 * 1024,
+  compactRows: 1_000,
+  compactBytes: 1024 * 1024,
   loadTimeoutMs: 5_000,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
@@ -135,6 +140,8 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       store: options.store,
       flushIntervalMs: options.flushIntervalMs ?? DEFAULTS.flushIntervalMs,
       flushMaxBytes: options.flushMaxBytes ?? DEFAULTS.flushMaxBytes,
+      compactRows: options.compactRows ?? DEFAULTS.compactRows,
+      compactBytes: options.compactBytes ?? DEFAULTS.compactBytes,
       log,
     },
   );

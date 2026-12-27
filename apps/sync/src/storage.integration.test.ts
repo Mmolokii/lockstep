@@ -1,4 +1,4 @@
-// Saving and loading against real Postgres (#60, #61, RFC 0002). Needs `pnpm infra:up`.
+// Saving and loading against real Postgres (#60, #61, #62, RFC 0002). Needs `pnpm infra:up`.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -10,8 +10,9 @@ import { CloseCode } from "@lockstep/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { type SyncServer, startSyncServer } from "./server.ts";
+import { type SyncServer, type SyncServerOptions, startSyncServer } from "./server.ts";
 import { connectClient } from "./testing/client.ts";
+import { CRASH_POINTS } from "./testing/crash-server.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { createTokenVerifier } from "./tokens.ts";
 
@@ -49,7 +50,7 @@ afterEach(async () => {
 });
 
 /** A server with its own connections to the database, as another machine would have. */
-async function start(options: { flushIntervalMs?: number; flushMaxBytes?: number } = {}) {
+async function start(options: Partial<SyncServerOptions> = {}) {
   const store = createPostgresStore({ connectionString: database.url });
   stores.push(store);
   const server = await startSyncServer({ port: 0, verifier, store, ...options });
@@ -61,6 +62,29 @@ async function start(options: { flushIntervalMs?: number; flushMaxBytes?: number
 function inMemory() {
   const doc = servers.at(-1)?.rooms.get(docId).doc as Y.Doc;
   return { text: doc.getText("content").toString(), snapshot: Y.snapshot(doc) };
+}
+
+/** Runs a server as its own process, saving to this test's database. Returns its port. */
+async function spawnServer(entry: string, env: Record<string, string>): Promise<number> {
+  const server = spawn(process.execPath, [entry], {
+    env: {
+      PATH: process.env.PATH,
+      SYNC_PORT: "0",
+      SYNC_METRICS_PORT: "0",
+      ROOM_TOKEN_PUBLIC_KEYS: keys.env,
+      DATABASE_URL: database.url,
+      ...env,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  child = server;
+  return new Promise((resolve, reject) => {
+    server.once("exit", (code) => reject(new Error(`the server exited with ${code}`)));
+    createInterface({ input: server.stdout }).on("line", (line) => {
+      const entry = JSON.parse(line) as { msg: string; port: number };
+      if (entry.msg === "listening") resolve(entry.port);
+    });
+  });
 }
 
 async function join(port: number) {
@@ -86,6 +110,11 @@ const rows = async (): Promise<Row[]> =>
 /** The document as rebuilt from the database alone. */
 async function saved(): Promise<string> {
   const doc = new Y.Doc();
+  const { rows: snapshots } = await sql.query<{ state: Buffer }>(
+    "SELECT state FROM doc_snapshots WHERE doc_id = $1 ORDER BY upto_seq",
+    [docId],
+  );
+  for (const { state } of snapshots) Y.applyUpdate(doc, state);
   for (const row of await rows()) Y.applyUpdate(doc, row.update);
   return doc.getText("content").toString();
 }
@@ -169,24 +198,7 @@ describe("the write path", () => {
   });
 
   it("saves from the real process, configured by environment", async () => {
-    child = spawn(process.execPath, ["src/main.ts"], {
-      env: {
-        PATH: process.env.PATH,
-        SYNC_PORT: "0",
-        SYNC_METRICS_PORT: "0",
-        ROOM_TOKEN_PUBLIC_KEYS: keys.env,
-        DATABASE_URL: database.url,
-        SYNC_FLUSH_INTERVAL_MS: "20",
-      },
-      stdio: ["ignore", "pipe", "inherit"],
-    });
-    const port = await new Promise<number>((resolve, reject) => {
-      child?.once("exit", (code) => reject(new Error(`the server exited with ${code}`)));
-      createInterface({ input: child?.stdout as NodeJS.ReadableStream }).on("line", (line) => {
-        const entry = JSON.parse(line) as { msg: string; port: number };
-        if (entry.msg === "listening") resolve(entry.port);
-      });
-    });
+    const port = await spawnServer("src/main.ts", { SYNC_FLUSH_INTERVAL_MS: "20" });
     const client = await join(port);
     client.doc.getText("content").insert(0, "from the process");
     await client.waitUntilSynced();
@@ -258,5 +270,111 @@ describe("the load path", () => {
     expect((await client.closed).code).toBe(CloseCode.TryAgainLater);
     const health = await fetch(`http://127.0.0.1:${server.port}/healthz`);
     expect(health.status).toBe(200);
+  });
+});
+
+describe("compaction", () => {
+  const snapshots = async (): Promise<number[]> =>
+    (
+      await sql.query<{ seq: number }>(
+        "SELECT upto_seq::int AS seq FROM doc_snapshots WHERE doc_id = $1 ORDER BY upto_seq",
+        [docId],
+      )
+    ).rows.map((r) => r.seq);
+  /** Resolves once the document has this many stored updates in all. */
+  const stored = (seq: number) =>
+    expect
+      .poll(async () => {
+        const { rows } = await sql.query("SELECT last_seq::int FROM documents WHERE id = $1", [
+          docId,
+        ]);
+        return rows[0]?.last_seq;
+      })
+      .toBe(seq);
+  /** Five edits, each stored as its own update. The third and fifth delete text. */
+  async function fiveEdits(client: Awaited<ReturnType<typeof join>>, from = 0) {
+    const text = client.doc.getText("content");
+    const edits = [
+      () => text.insert(0, "one two "),
+      () => text.insert(text.length, "three "),
+      () => text.delete(0, 4),
+      () => text.insert(2, "four "),
+      () => text.delete(1, 3),
+    ];
+    for (const [i, edit] of edits.entries()) {
+      edit();
+      await stored(from + i + 1);
+    }
+  }
+  const same = (a: Y.Doc, b: Y.Doc) => Y.equalSnapshots(Y.snapshot(a), Y.snapshot(b));
+
+  it("replaces the updates with one snapshot, and loads the same document", async () => {
+    const client = await join(await start({ flushIntervalMs: 5, compactRows: 5 }));
+    await fiveEdits(client);
+    await expect.poll(rows).toEqual([]);
+    expect(await snapshots()).toEqual([5]);
+    // Editing goes on, and the next compaction replaces the snapshot too.
+    await fiveEdits(client, 5);
+    await expect.poll(snapshots).toEqual([10]);
+    await expect.poll(rows).toEqual([]);
+    client.doc.getText("content").insert(0, "after ");
+    await stored(11);
+    client.close();
+    await servers.at(-1)?.close();
+
+    await join(await start());
+    const loaded = servers.at(-1)?.rooms.get(docId).doc as Y.Doc;
+    expect(loaded.getText("content").toString()).toBe(client.doc.getText("content").toString());
+    expect(same(loaded, client.doc)).toBe(true);
+  });
+
+  it.each(CRASH_POINTS)("loses nothing when the process is killed %s", async (at) => {
+    const port = await spawnServer("src/testing/crash-server.ts", { CRASH_AT: at });
+    const exited = once(child as ChildProcess, "exit");
+    const client = await join(port);
+    // The fifth update triggers the compaction, which kills the server.
+    await fiveEdits(client);
+    expect(await exited).toEqual([null, "SIGKILL"]);
+    // A query already on its way can still commit after the crash. Wait for that to end.
+    await expect
+      .poll(async () => {
+        const { rows } = await sql.query(
+          "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()",
+        );
+        return rows.length;
+      })
+      .toBe(0);
+
+    const left = { rows: (await rows()).length, snapshots: await snapshots() };
+    const [all, none] = [
+      { rows: 5, snapshots: [] },
+      { rows: 0, snapshots: [5] },
+    ];
+    const both = { rows: 5, snapshots: [5] };
+    const possible = {
+      "before-snapshot": [all],
+      "during-snapshot": [all, both],
+      "after-snapshot": [both],
+      "during-delete": [both, none],
+      "after-delete": [none],
+    }[at];
+    expect(possible).toContainEqual(left);
+
+    // A new server, and someone with an empty browser.
+    const newcomer = await join(await start({ flushIntervalMs: 5, compactRows: 5 }));
+    const loaded = servers.at(-1)?.rooms.get(docId).doc as Y.Doc;
+    expect(loaded.getText("content").toString()).toBe(client.doc.getText("content").toString());
+    expect(loaded.getText("content").length).toBeGreaterThan(5);
+    expect(same(loaded, client.doc)).toBe(true);
+    // The next compaction clears up whatever the crash left behind.
+    await fiveEdits(newcomer, 5);
+    await expect
+      .poll(async () => {
+        const [snapshot = 0, ...others] = await snapshots();
+        const covered = (await rows()).filter((r) => r.seq <= snapshot);
+        return { isNew: snapshot > 5, others, covered };
+      })
+      .toEqual({ isNew: true, others: [], covered: [] });
+    expect(await saved()).toBe(newcomer.doc.getText("content").toString());
   });
 });

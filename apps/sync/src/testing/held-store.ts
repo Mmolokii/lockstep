@@ -1,4 +1,4 @@
-import type { AppendResult, DocumentStore, SavedDocument } from "@lockstep/db/store";
+import type { AppendResult, DeleteResult, DocumentStore, SavedDocument } from "@lockstep/db/store";
 
 /** A write waiting for the test to decide its outcome. */
 export interface HeldWrite {
@@ -21,8 +21,9 @@ export class HeldStore implements DocumentStore {
   /** Commit every write as soon as it starts. */
   auto = false;
 
-  /** Replaces the updates up to `uptoSeq` when loading, as a compaction would. */
   snapshot: SavedDocument["snapshot"];
+  /** Updates up to here have been deleted, so loading can't return them. */
+  deletedUpto = 0;
   /** Loads wait for this, if it's set. */
   loadGate: Promise<void> | undefined;
 
@@ -36,8 +37,19 @@ export class HeldStore implements DocumentStore {
       lastSeq: this.committed.length,
       updates: this.committed
         .map((update, i) => ({ seq: i + 1, update }))
-        .slice(snapshot?.uptoSeq ?? 0),
+        .slice(Math.max(snapshot?.uptoSeq ?? 0, this.deletedUpto)),
     };
+  }
+
+  async saveSnapshot(_d: string, _e: number, uptoSeq: number, state: Uint8Array): Promise<boolean> {
+    this.snapshot = { uptoSeq, state };
+    return true;
+  }
+
+  async deleteCovered(_d: string, _e: number, uptoSeq: number): Promise<DeleteResult> {
+    const updates = uptoSeq - this.deletedUpto;
+    this.deletedUpto = uptoSeq;
+    return { kind: "deleted", updates };
   }
 
   append(_docId: string, epoch: number, update: Uint8Array): Promise<AppendResult> {
