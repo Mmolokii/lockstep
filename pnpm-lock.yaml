@@ -470,6 +470,9 @@ importers:
         specifier: workspace:*
         version: link:../protocol
     devDependencies:
+      '@lockstep/db':
+        specifier: workspace:*
+        version: link:../db
       '@lockstep/sync':
         specifier: workspace:*
         version: link:../../apps/sync

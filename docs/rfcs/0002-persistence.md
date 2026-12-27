@@ -269,6 +269,10 @@ It's the simplest to load. But a 1 MB document would write 1 MB twice a second w
 | A row is missing | The room won't open | Alert; restore the document from a backup |
 | Commit outcome unknown | Nothing | Written again; duplicates are ignored |
 
+> **Tested in #66** with the real browser client, a real server process and Postgres. A server killed before saving anything loses nothing: the clients still connected bring back every edit, including those of someone who left before the crash. Over repeated crashes at random moments, everything a client had shown as "synced" was in Postgres.
+>
+> These tests keep the browser open. If it's closed before "synced", the edit is still in that browser's IndexedDB (#46) and goes to the server when the document is next opened there. Until then, only that browser has it, unless someone else had received it.
+
 **Metrics (#67):** flush duration and failures, unsaved bytes, age of the oldest unsaved edit, rows per load, load duration, compaction duration, refused loads by reason, lost-writer count.
 
 **Alerts:** the oldest unsaved edit is over 10 s old; any missing row; any lost writer outside a deploy.
