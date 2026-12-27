@@ -13,7 +13,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 | M2 · Local-first editor | ✅ Done ([#29](https://github.com/Mmolokii/lockstep/issues/29): exit test) |
 | M3 · Sync server v1 | ✅ Done ([#170](https://github.com/Mmolokii/lockstep/issues/170): exit test) |
 | M3.5 · First deploy | ⚪ Not started |
-| M4 · Persistence | ⚪ Not started |
+| M4 · Persistence | 🟡 In progress |
 | M5 · Access control | ⚪ Not started |
 | M6a · Collaboration core | ⚪ Not started |
 | M6b · Collaboration complete | ⚪ Not started |
@@ -95,6 +95,11 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 **Exit criterion met:** "Two browsers on different machines edit through the server and survive a server restart; fuzz suite passes; 'synced' driven by acks".
 
 **Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M4, persistence (RFC 0002)
+
+## M4 status (in progress)
+
+**Done**
+- **#58**: [RFC 0002](docs/rfcs/0002-persistence.md), persistence, accepted. It found that once acks wait for Postgres, an older batch's ack could make the client show "synced" for a delete that isn't stored; the RFC adds a server rule to prevent it
 
 ## Known issues
 
