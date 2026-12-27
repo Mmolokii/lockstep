@@ -10,6 +10,7 @@ import * as Y from "yjs";
 import { AckLedger } from "./acks.ts";
 import { CompactionQueue, Compactor } from "./compactor.ts";
 import { type Logger, silentLogger } from "./log.ts";
+import { noopPersistenceMetrics, type PersistenceMetrics } from "./metrics.ts";
 import { DamagedDocumentError, restore } from "./restore.ts";
 import { type LostReason, RoomWriter } from "./writer.ts";
 
@@ -32,6 +33,7 @@ export interface Persistence {
   /** How long a room stays in memory after the last client leaves. */
   readonly roomIdleMs: number;
   readonly log?: Logger;
+  readonly metrics?: PersistenceMetrics;
 }
 
 /** A loaded document, and what its room needs to save it. */
@@ -81,18 +83,21 @@ export class Room {
     this.doc = saved?.doc ?? new Y.Doc();
     this.saved = saved;
     const log = saved?.log ?? silentLogger;
-    this.compactor = saved && new Compactor({ ...saved, log });
+    const metrics = saved?.metrics ?? noopPersistenceMetrics;
+    this.compactor = saved && new Compactor({ ...saved, log, metrics });
     this.writer =
       saved &&
       new RoomWriter({
         ...saved,
         log,
+        metrics,
         onCommit: (batch, seq, bytes) => {
           for (const member of this.acks.stored(batch)) this.sendAck(member);
           this.compactor?.stored(seq, bytes);
           if (this.expired) this.freeIfStored();
         },
         onLost: (reason) => {
+          metrics.writerLost(reason);
           this.stop();
           saved.onLost();
           this.evictAll(reason);
@@ -287,6 +292,11 @@ export class Room {
     return this.writer?.unsavedSince;
   }
 
+  /** The size of every unsaved edit, as it arrived. */
+  get unsavedBytes(): number {
+    return this.writer?.unsavedBytes ?? 0;
+  }
+
   /** Starts no more compactions: a drain has better uses for its time. */
   stopCompacting(): void {
     this.compactor?.stop();
@@ -360,6 +370,7 @@ export class RoomRegistry {
 
   private async load(docId: string, persistence: Persistence): Promise<Room> {
     const log = persistence.log ?? silentLogger;
+    const metrics = persistence.metrics ?? noopPersistenceMetrics;
     const startedAt = performance.now();
     try {
       const saved = await persistence.store.load(docId);
@@ -383,19 +394,23 @@ export class RoomRegistry {
       // The server stopped while this was loading.
       if (this.stopped) room.stop();
       this.rooms.set(docId, room);
+      const ms = performance.now() - startedAt;
+      metrics.loaded(ms, rows);
       log.info("room.loaded", {
         docId,
         lastSeq: saved.lastSeq,
         rows,
         bytes: bytes + (saved.snapshot?.state.length ?? 0),
-        durationMs: Math.round(performance.now() - startedAt),
+        durationMs: Math.round(ms),
       });
       return room;
     } catch (error) {
       if (error instanceof DamagedDocumentError) {
+        metrics.loadFailed(error.problem);
         log.error("room.damaged", { docId, seq: error.seq, problem: error.message });
       } else {
         const { code, name } = error as { code?: string; name?: string };
+        metrics.loadFailed("unavailable");
         log.warn("room.load_failed", { docId, error: code ?? name });
       }
       throw error;
@@ -422,6 +437,11 @@ export class RoomRegistry {
     let oldest = now;
     for (const room of this.rooms.values()) oldest = Math.min(oldest, room.unsavedSince ?? now);
     return now - oldest;
+  }
+
+  /** The size of every room's unsaved edits, as they arrived. */
+  unsavedBytes(): number {
+    return [...this.rooms.values()].reduce((bytes, room) => bytes + room.unsavedBytes, 0);
   }
 
   /** Stops every room's writes and timers. */

@@ -99,6 +99,7 @@ describe("SyncMetrics", () => {
       rooms: () => 0,
       unsavedRooms: () => 0,
       oldestUnsavedMs: () => 0,
+      unsavedBytes: () => 0,
       draining: () => false,
     });
     const samples = parse(m.render());
@@ -108,8 +109,53 @@ describe("SyncMetrics", () => {
     expect(samples.get('lockstep_sync_messages_received_total{type="unparsed"}')).toBe(0);
     expect(samples.get('lockstep_sync_sent_bytes_total{type="ack"}')).toBe(0);
     expect(samples.get("lockstep_sync_connections_opened_total")).toBe(0);
+    for (const reason of ["missing", "unreadable", "unavailable"]) {
+      expect(samples.get(`lockstep_sync_load_failures_total{reason="${reason}"}`)).toBe(0);
+    }
+    for (const reason of ["superseded", "deleted"]) {
+      expect(samples.get(`lockstep_sync_writers_lost_total{reason="${reason}"}`)).toBe(0);
+    }
+    expect(samples.get("lockstep_sync_flush_failures_total")).toBe(0);
     expect(samples.get("process_resident_memory_bytes")).toBeGreaterThan(0);
     expect(samples.get("nodejs_heap_used_bytes")).toBeGreaterThan(0);
+  });
+
+  it("reports saving and loading, in seconds (#67)", () => {
+    const m = new SyncMetrics({
+      connections: () => 0,
+      rooms: () => 0,
+      unsavedRooms: () => 0,
+      oldestUnsavedMs: () => 1_500,
+      unsavedBytes: () => 42,
+      draining: () => false,
+    });
+    m.flushed(30);
+    m.flushFailed();
+    m.flushFailed();
+    m.loaded(200, 1_000);
+    m.loadFailed("missing");
+    m.compacted(2_000);
+    m.writerLost("deleted");
+    const text = m.render();
+    m.stop();
+    const samples = parse(text);
+    const value = (name: string) => samples.get(`lockstep_sync_${name}`);
+    expect(value("oldest_unsaved_edit_seconds")).toBe(1.5);
+    expect(value("unsaved_bytes")).toBe(42);
+    expect(value("flush_duration_seconds_sum")).toBe(0.03);
+    expect(value('flush_duration_seconds_bucket{le="0.025"}')).toBe(0);
+    expect(value('flush_duration_seconds_bucket{le="0.05"}')).toBe(1);
+    expect(value("flush_failures_total")).toBe(2);
+    expect(value("load_duration_seconds_sum")).toBe(0.2);
+    // A thousand updates is where compaction starts, so it's a bucket's edge.
+    expect(value('load_rows_bucket{le="500"}')).toBe(0);
+    expect(value('load_rows_bucket{le="1000"}')).toBe(1);
+    expect(value('load_failures_total{reason="missing"}')).toBe(1);
+    expect(value('load_failures_total{reason="unavailable"}')).toBe(0);
+    expect(value("compaction_duration_seconds_sum")).toBe(2);
+    expect(value('writers_lost_total{reason="deleted"}')).toBe(1);
+    expect(value('writers_lost_total{reason="superseded"}')).toBe(0);
+    expect(text).toContain("# TYPE lockstep_sync_flush_duration_seconds histogram");
   });
 
   it("reports event-loop lag since the last scrape", async () => {
@@ -118,6 +164,7 @@ describe("SyncMetrics", () => {
       rooms: () => 0,
       unsavedRooms: () => 0,
       oldestUnsavedMs: () => 0,
+      unsavedBytes: () => 0,
       draining: () => false,
     });
     // Block the loop for ~60 ms, then let the monitor sample.

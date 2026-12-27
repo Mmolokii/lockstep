@@ -275,7 +275,11 @@ It's the simplest to load. But a 1 MB document would write 1 MB twice a second w
 
 **Metrics (#67):** flush duration and failures, unsaved bytes, age of the oldest unsaved edit, rows per load, load duration, compaction duration, refused loads by reason, lost-writer count.
 
+> **Built in #67**, and listed in the [runbook](../runbook.md#read-sync-server-metrics--implemented-41). Durations are histograms and cover successful operations only: during an outage, writes that fail at once or time out would hide how fast Postgres is when it works. Failed writes and loads have their own counters. Unsaved bytes count edits as they arrived, so they keep growing after a room drops its buffer.
+
 **Alerts:** the oldest unsaved edit is over 10 s old; any missing row; any lost writer outside a deploy.
+
+> The alert rules come in M7. The first should use 15 s, as the runbook does: retries are up to 10 s apart (#65), so 10 s would fire on a short blip.
 
 ## Security and privacy
 

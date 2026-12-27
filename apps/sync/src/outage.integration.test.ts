@@ -130,6 +130,9 @@ describe("Postgres stopped", () => {
     expect([a.isSynced(), b.isSynced()]).toEqual([false, false]);
     await expect.poll(() => metric("oldest_unsaved_edit_seconds")).toBeGreaterThan(0.3);
     expect(metric("unsaved_rooms")).toBe(1);
+    // More than the buffer may hold: it was dropped, and still counts as unsaved.
+    expect(metric("unsaved_bytes")).toBeGreaterThan(2_000);
+    await expect.poll(() => metric("flush_failures_total")).toBeGreaterThan(0);
 
     // A document that isn't in memory can't be opened, and the client is told to retry.
     expect(await connect(randomUUID()).closed).toEqual({
@@ -138,6 +141,7 @@ describe("Postgres stopped", () => {
     });
     expect(metric('rejects_total{reason="room-unavailable"}')).toBe(1);
     expect(metric('rejects_total{reason="slow-consumer"}')).toBe(0);
+    expect(metric('load_failures_total{reason="unavailable"}')).toBe(1);
     // Readiness doesn't depend on Postgres (ADR 0012).
     expect((await fetch(`http://127.0.0.1:${server.port}/readyz`)).status).toBe(200);
 
@@ -154,6 +158,7 @@ describe("Postgres stopped", () => {
       .toBe(true);
     expect(metric("oldest_unsaved_edit_seconds")).toBe(0);
     expect(metric("unsaved_rooms")).toBe(0);
+    expect(metric("unsaved_bytes")).toBe(0);
     // The whole outage took one row.
     expect(await stored()).toHaveLength(rowsBefore + 1);
 

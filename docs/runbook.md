@@ -186,7 +186,7 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 
 ## A document is damaged · _implemented (#61)_
 
-`room.damaged` in the log means update `seq` of `docId` is missing or can't be read. The server refuses the room with 1013 on every attempt, because opening it would let people build on a damaged document. Other rooms aren't affected.
+`room.damaged` in the log means update `seq` of `docId` is missing or can't be read. The server refuses the room with 1013 on every attempt, because opening it would let people build on a damaged document. Other rooms aren't affected. `lockstep_sync_load_failures_total` counts each attempt, with the reason `missing` or `unreadable`. Either one above 0 needs attention.
 
 1. **Don't delete rows or lower `last_seq` to make it open.** That hides the loss and makes it permanent.
 2. See what is stored (IDs and sizes only):
@@ -202,7 +202,7 @@ Anyone who had it open still has their copy in the browser.
 
 ## Postgres is down · _implemented (#65)_
 
-**How to tell:** `lockstep_sync_oldest_unsaved_edit_seconds > 15` for a minute. Retries are at most 10 s apart, so a short blip stays below that. The log shows `room.write_failed` with the error code. Alerting itself arrives in M7; until then, look at the metric.
+**How to tell:** `lockstep_sync_oldest_unsaved_edit_seconds > 15` for a minute. Retries are at most 10 s apart, so a short blip stays below that. `lockstep_sync_flush_failures_total` rises with each failed write, and `lockstep_sync_unsaved_bytes` shows how much is waiting. The log shows `room.write_failed` with the error code. Alerting itself arrives in M7; until then, look at the metric.
 
 **What users see:** open documents keep working between everyone in them, but say "Saving". Opening any other document fails and retries by itself (`rejects_total{reason="room-unavailable"}`). Someone who reconnects to an open document sees it, but their own edits wait.
 
@@ -224,6 +224,14 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_rooms` | gauge | — | Rooms in memory. Drops 10 minutes after rooms empty. If it only ever rises while connections come and go, look for `room.write_failed`: a room with unsaved edits is never freed |
 | `lockstep_sync_unsaved_rooms` | gauge | — | Rooms with edits that aren't in Postgres yet |
 | `lockstep_sync_oldest_unsaved_edit_seconds` | gauge | — | How long the oldest unsaved edit has waited. Under a second when Postgres is healthy. **The one to alert on**: see [Postgres is down](#postgres-is-down--implemented-65) |
+| `lockstep_sync_unsaved_bytes` | gauge | — | Size of those edits as they arrived. What gets written can be smaller, because edits are merged. It isn't memory use: past `SYNC_MAX_UNSAVED_BYTES` a room drops its buffer, and the edits still count here |
+| `lockstep_sync_flush_duration_seconds` | histogram | — | Time to write one batch to Postgres, successful writes only. It leaves out the wait before the write (`SYNC_FLUSH_INTERVAL_MS`) |
+| `lockstep_sync_flush_failures_total` | counter | — | Failed writes. Each is retried, so this rises for as long as Postgres is failing |
+| `lockstep_sync_load_duration_seconds` | histogram | — | Time to read a document and rebuild it, successful loads only |
+| `lockstep_sync_load_rows` | histogram | — | Updates read on top of the snapshot. Compaction starts at 1,000, so more than that means it's falling behind: look for `room.compaction_failed` |
+| `lockstep_sync_load_failures_total` | counter | `reason` | Failed attempts to open a document. `missing` or `unreadable`: see [A document is damaged](#a-document-is-damaged--implemented-61). `unavailable`: Postgres didn't answer. Everyone waiting for the same load counts once here, and once each in `rejects_total{reason="room-unavailable"}` |
+| `lockstep_sync_compaction_duration_seconds` | histogram | — | Time to replace a document's updates with a snapshot, successful compactions only |
+| `lockstep_sync_writers_lost_total` | counter | `reason` | Rooms closed because this server may no longer save them. `superseded`: another server opened the document, expected only during a deploy while there's one server. `deleted`: the document was deleted while open |
 | `lockstep_sync_draining` | gauge | — | 1 while draining |
 | `lockstep_sync_messages_received_total`, `lockstep_sync_received_bytes_total` | counter | `type` | Frames and bytes in, by message type. `unparsed`: rejected before decoding (too large, rate-limited, text, malformed) |
 | `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |
@@ -240,6 +248,8 @@ Useful queries:
 - Message rate by type: `sum by (type) (rate(lockstep_sync_messages_received_total[1m]))`
 - Connection success: `rate(lockstep_sync_connections_authenticated_total[5m]) / rate(lockstep_sync_connections_opened_total[5m])`
 - Rejects: `sum by (reason) (increase(lockstep_sync_rejects_total[5m])) > 0`
+- Write latency, p95: `histogram_quantile(0.95, sum by (le) (rate(lockstep_sync_flush_duration_seconds_bucket[5m])))`. The same works for `load_duration_seconds` and `compaction_duration_seconds`. It's an estimate within a bucket, and nothing above 10 s can be told apart
+- Damaged documents: `sum by (reason) (increase(lockstep_sync_load_failures_total{reason!="unavailable"}[5m])) > 0`
 
 ## Restore the database · _not operational yet (M8)_
 

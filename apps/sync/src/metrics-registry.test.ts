@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CONTENT_TYPE, Counter, Gauge, Registry } from "./metrics-registry.ts";
+import { CONTENT_TYPE, Counter, Gauge, Histogram, Registry } from "./metrics-registry.ts";
 
 describe("Registry.render", () => {
   it("writes HELP, TYPE and one line per series, ending in a newline", () => {
@@ -86,10 +86,45 @@ describe("Registry.render", () => {
   });
 });
 
+describe("Histogram", () => {
+  it("writes cumulative buckets with inclusive bounds, then the sum and count", () => {
+    const r = new Registry();
+    const h = r.register(new Histogram("app_wait_seconds", "Waits.", [0.5, 1, 2.5]));
+    const empty = r.render();
+    expect(empty).toContain('app_wait_seconds_bucket{le="+Inf"} 0\n');
+    expect(empty).toContain("app_wait_seconds_count 0\n");
+    for (const value of [0, 0.5, 0.75, 2, 100]) h.observe(value);
+    expect(r.render()).toBe(
+      [
+        "# HELP app_wait_seconds Waits.",
+        "# TYPE app_wait_seconds histogram",
+        'app_wait_seconds_bucket{le="0.5"} 2',
+        'app_wait_seconds_bucket{le="1"} 3',
+        'app_wait_seconds_bucket{le="2.5"} 4',
+        'app_wait_seconds_bucket{le="+Inf"} 5',
+        "app_wait_seconds_sum 103.25",
+        "app_wait_seconds_count 5",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("refuses values that would spoil the sum, and buckets that don't increase", () => {
+    const h = new Histogram("a", "A.", [1]);
+    expect(() => h.observe(Number.NaN)).toThrow(/can't observe NaN/);
+    expect(() => h.observe(-1)).toThrow(/can't observe -1/);
+    expect(h.render()).toContain("a_count 0");
+    for (const bounds of [[], [1, 1], [2, 1]]) {
+      expect(() => new Histogram("a", "A.", bounds)).toThrow(/must increase/);
+    }
+  });
+});
+
 describe("declarations", () => {
   it("rejects invalid metric and label names", () => {
     expect(() => new Gauge("1bad", "x")).toThrow(/invalid metric name/);
     expect(() => new Gauge("has-dash", "x")).toThrow(/invalid metric name/);
+    expect(() => new Histogram("has-dash", "x", [1])).toThrow(/invalid metric name/);
     expect(() => new Counter("a_total", "x", ["bad-label"])).toThrow(/invalid label name/);
     expect(() => new Counter("a_total", "x", ["__reserved"])).toThrow(/invalid label name/);
   });

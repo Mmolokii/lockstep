@@ -6,9 +6,11 @@ export class DamagedDocumentError extends Error {
   override readonly name = "DamagedDocumentError";
   /** The first update that is missing or can't be read. */
   readonly seq: number;
+  readonly problem: "missing" | "unreadable";
 
   constructor(problem: "missing" | "unreadable", seq: number) {
     super(`update ${seq} is ${problem}`);
+    this.problem = problem;
     this.seq = seq;
   }
 }

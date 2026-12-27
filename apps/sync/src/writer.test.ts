@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { silentLogger } from "./log.ts";
+import { noopPersistenceMetrics } from "./metrics.ts";
 import { HeldStore } from "./testing/held-store.ts";
 import { RoomWriter, type WriterOptions, writeRetryDelay } from "./writer.ts";
 
@@ -20,6 +21,8 @@ function setup(options: Partial<WriterOptions> = {}) {
   const lost: string[] = [];
   const logged: { msg: string; fields: unknown }[] = [];
   const record = (msg: string, fields?: object) => void logged.push({ msg, fields });
+  const flushes: number[] = [];
+  const failures = vi.fn();
   const writer = new RoomWriter({
     docId: "d",
     doc,
@@ -29,6 +32,11 @@ function setup(options: Partial<WriterOptions> = {}) {
     flushMaxBytes: 1000,
     maxUnsavedBytes: 5000,
     log: { ...silentLogger, warn: record, info: record },
+    metrics: {
+      ...noopPersistenceMetrics,
+      flushed: (ms) => flushes.push(ms),
+      flushFailed: failures,
+    },
     onCommit: (batch, seq) => {
       expect(seq).toBe(store.committed.length);
       commits.push(batch);
@@ -39,7 +47,7 @@ function setup(options: Partial<WriterOptions> = {}) {
   });
   doc.on("update", (update: Uint8Array) => writer.add(update));
   const type = (text: string) => doc.getText("t").insert(0, text);
-  return { store, doc, writer, commits, lost, logged, type };
+  return { store, doc, writer, commits, lost, logged, flushes, failures, type };
 }
 
 /** The text in a document rebuilt from stored updates only. */
@@ -228,6 +236,58 @@ describe("RoomWriter", () => {
     await vi.advanceTimersByTimeAsync(500);
     await store.only.commit();
     expect(writer.unsavedSince).toBeUndefined();
+  });
+
+  it("times each successful write on its own, and counts the failed ones", async () => {
+    const { store, flushes, failures, type } = setup();
+    type("a");
+    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(9_000);
+    await store.only.fail();
+    expect(failures).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(250 + 40);
+    expect(flushes).toEqual([]);
+    await store.only.commit();
+    // Not the interval, the failed write or the pause after it.
+    expect(flushes).toEqual([40]);
+    type("b");
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.refuse("superseded");
+    expect(flushes).toHaveLength(1);
+    expect(failures).toHaveBeenCalledTimes(1);
+  });
+
+  it("knows the size of what is unsaved, even once the buffer is dropped", async () => {
+    const { store, doc, writer, type } = setup({ maxUnsavedBytes: 300 });
+    let bytes = 0;
+    doc.on("update", (update: Uint8Array) => {
+      bytes += update.length;
+    });
+    expect(writer.unsavedBytes).toBe(0);
+    type("a".repeat(100));
+    type("b");
+    await vi.advanceTimersByTimeAsync(500);
+    // Being written still counts.
+    expect(writer.unsavedBytes).toBe(bytes);
+    await store.only.fail();
+    expect(writer.unsavedBytes).toBe(bytes);
+    type("c".repeat(400));
+    type("d");
+    expect(Reflect.get(writer, "collapsed")).toBe(true);
+    expect(writer.unsavedBytes).toBe(bytes);
+    await vi.advanceTimersByTimeAsync(250);
+    const before = bytes;
+    type("e");
+    expect(writer.unsavedBytes).toBe(bytes);
+    await store.only.commit();
+    // Only "e" is left.
+    expect(writer.unsavedBytes).toBe(bytes - before);
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.commit();
+    expect(writer.unsavedBytes).toBe(0);
+    type("f");
+    writer.stop();
+    expect(writer.unsavedBytes).toBe(0);
   });
 
   it.each(["superseded", "deleted"] as const)("stops for good when %s", async (kind) => {

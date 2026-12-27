@@ -1,6 +1,7 @@
 import type { DocumentStore } from "@lockstep/db/store";
 import * as Y from "yjs";
 import type { Logger } from "./log.ts";
+import type { PersistenceMetrics } from "./metrics.ts";
 
 export interface CompactorOptions {
   readonly docId: string;
@@ -16,6 +17,7 @@ export interface CompactorOptions {
   /** Shared by every room: one compaction at a time on this server. */
   readonly queue: CompactionQueue;
   readonly log: Logger;
+  readonly metrics: PersistenceMetrics;
   /** Injectable for tests, to prove a bad encoding is caught. */
   readonly encode?: (doc: Y.Doc) => Uint8Array;
 }
@@ -77,7 +79,7 @@ export class Compactor {
   }
 
   private async compact(): Promise<void> {
-    const { docId, doc, store, epoch, log } = this.options;
+    const { docId, doc, store, epoch, log, metrics } = this.options;
     const { rows, bytes, seq } = this;
     const startedAt = performance.now();
     try {
@@ -100,12 +102,14 @@ export class Compactor {
       if (result.kind !== "deleted") return;
       this.rows -= rows;
       this.bytes -= bytes;
+      const ms = performance.now() - startedAt;
+      metrics.compacted(ms);
       log.info("room.compacted", {
         docId,
         seq,
         rows: result.updates,
         bytes: state.length,
-        durationMs: Math.round(performance.now() - startedAt),
+        durationMs: Math.round(ms),
       });
     } catch (error) {
       this.retryAt = performance.now() + COMPACT_RETRY_MS;
