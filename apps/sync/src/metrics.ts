@@ -29,6 +29,7 @@ export const REJECT_REASONS = [
   "unsupported-version",
   "rate-limited",
   "slow-consumer",
+  "room-unavailable",
   "awareness-rejected",
   "draining",
 ] as const;
@@ -106,6 +107,8 @@ export const noopConnectionMetrics: ConnectionMetrics = {
 export interface SyncMetricsSources {
   connections: () => number;
   rooms: () => number;
+  unsavedRooms: () => number;
+  oldestUnsavedMs: () => number;
   draining: () => boolean;
 }
 
@@ -140,6 +143,20 @@ export class SyncMetrics implements ConnectionMetrics {
       ),
     );
     r.register(new Gauge(`${PREFIX}rooms`, "Rooms held in memory.", sources.rooms));
+    r.register(
+      new Gauge(
+        `${PREFIX}unsaved_rooms`,
+        "Rooms with edits that aren't in Postgres yet.",
+        sources.unsavedRooms,
+      ),
+    );
+    r.register(
+      new Gauge(
+        `${PREFIX}oldest_unsaved_edit_seconds`,
+        "How long the oldest unsaved edit has waited. Under a second when Postgres is healthy.",
+        () => sources.oldestUnsavedMs() / 1000,
+      ),
+    );
     r.register(
       new Gauge(`${PREFIX}draining`, "1 while the server is draining (#38).", () =>
         sources.draining() ? 1 : 0,

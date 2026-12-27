@@ -175,6 +175,7 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `room.snapshot_invalid` | **error** | `docId`, `seq`, `stage`: `encoded` (the snapshot didn't rebuild the document, so it wasn't saved) or `stored` (Postgres holds different bytes, so it was removed). Every update is kept. It should never happen: report it as a bug |
 | `room.damaged` | **error** | `docId`, `seq`, `problem`: a stored update is missing or can't be read. See [A document is damaged](#a-document-is-damaged--implemented-61) |
 | `room.write_failed` | warn | `docId`, `attempt`, `bytes`, `error` (a Postgres or network error code; `42P01` means the migrations haven't run). The write is retried after up to 10 s, and nobody gets an `ack` until it succeeds |
+| `room.buffer_dropped` | warn | `docId`, `bytes`. Postgres has been failing long enough for `SYNC_MAX_UNSAVED_BYTES` (1 MiB) to pile up. Nothing is lost: the document in memory has the edits, and the next write takes them from there |
 | `room.write_recovered` | info | `docId`, `attempts` |
 | `room.write_refused` | warn | `docId`, `reason`: `superseded` (another server took the document over) or `deleted`. The room's clients are closed |
 | `db.connection_lost` | warn | `error`: an idle database connection failed. The next write opens a new one |
@@ -199,6 +200,16 @@ SELECT seq, length(update), created_at FROM doc_updates WHERE doc_id = '<docId>'
 
 Anyone who had it open still has their copy in the browser.
 
+## Postgres is down · _implemented (#65)_
+
+**How to tell:** `lockstep_sync_oldest_unsaved_edit_seconds > 15` for a minute. Retries are at most 10 s apart, so a short blip stays below that. The log shows `room.write_failed` with the error code. Alerting itself arrives in M7; until then, look at the metric.
+
+**What users see:** open documents keep working between everyone in them, but say "Saving". Opening any other document fails and retries by itself (`rejects_total{reason="room-unavailable"}`). Someone who reconnects to an open document sees it, but their own edits wait.
+
+1. **Don't restart or deploy the sync server.** It holds the unsaved edits. Clients keep their own copies, so a restart loses nothing by itself, but an edit from someone who has since closed their browser may exist only here.
+2. Fix Postgres. `42P01` means the migrations haven't run; `53300` means too many connections.
+3. Nothing else to do: each room saves everything in one write within 10 s of Postgres answering. Check that `lockstep_sync_unsaved_rooms` goes back to 0.
+
 ## Read sync server metrics · _implemented (#41)_
 
 The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METRICS_PORT` (9464), bound to `SYNC_METRICS_HOST` (127.0.0.1). The public sync port answers `/metrics` with 404, so metrics never face the internet.
@@ -211,10 +222,12 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_connections_opened_total` | counter | — | WebSockets accepted on a room path |
 | `lockstep_sync_connections_authenticated_total` | counter | — | Of those, how many authenticated. Authenticated ÷ opened is the connection success SLI |
 | `lockstep_sync_rooms` | gauge | — | Rooms in memory. Drops 10 minutes after rooms empty. If it only ever rises while connections come and go, look for `room.write_failed`: a room with unsaved edits is never freed |
+| `lockstep_sync_unsaved_rooms` | gauge | — | Rooms with edits that aren't in Postgres yet |
+| `lockstep_sync_oldest_unsaved_edit_seconds` | gauge | — | How long the oldest unsaved edit has waited. Under a second when Postgres is healthy. **The one to alert on**: see [Postgres is down](#postgres-is-down--implemented-65) |
 | `lockstep_sync_draining` | gauge | — | 1 while draining |
 | `lockstep_sync_messages_received_total`, `lockstep_sync_received_bytes_total` | counter | `type` | Frames and bytes in, by message type. `unparsed`: rejected before decoding (too large, rate-limited, text, malformed) |
 | `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |
-| `lockstep_sync_rejects_total` | counter | `reason` | `malformed`, `unauthenticated`, `forbidden`, `room-not-found`, `too-large`, `unsupported-version`, `rate-limited`, `slow-consumer`, `awareness-rejected` (socket kept), `draining` (upgrade refused) |
+| `lockstep_sync_rejects_total` | counter | `reason` | `malformed`, `unauthenticated`, `forbidden`, `room-not-found`, `too-large`, `unsupported-version`, `rate-limited`, `slow-consumer`, `room-unavailable` (the document couldn't be loaded), `awareness-rejected` (socket kept), `draining` (upgrade refused) |
 | `lockstep_sync_auth_failures_total` | counter | `reason` | The token check's reason, `wrong-room` or `timeout` |
 | `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. A client's own code outside Lockstep's and the standard ones is `other` |
 | `lockstep_sync_event_loop_lag_{p50,p99,max}_seconds` | gauge | — | Event-loop delay since the **last scrape** (reset on each scrape, so run one scraper) |

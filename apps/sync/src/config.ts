@@ -20,6 +20,7 @@ export interface SyncConfig {
   metricsHost: string;
   flushIntervalMs: number;
   flushMaxBytes: number;
+  maxUnsavedBytes: number;
   compactRows: number;
   compactBytes: number;
   roomIdleMs: number;
@@ -85,6 +86,7 @@ export function loadConfig(env: Env): SyncConfig {
     metricsHost: env.SYNC_METRICS_HOST || "127.0.0.1",
     flushIntervalMs: integer(env, "SYNC_FLUSH_INTERVAL_MS", DEFAULTS.flushIntervalMs, 1),
     flushMaxBytes: integer(env, "SYNC_FLUSH_MAX_BYTES", DEFAULTS.flushMaxBytes, 1),
+    maxUnsavedBytes: integer(env, "SYNC_MAX_UNSAVED_BYTES", DEFAULTS.maxUnsavedBytes, 1),
     compactRows: integer(env, "SYNC_COMPACT_ROWS", DEFAULTS.compactRows, 1),
     compactBytes: integer(env, "SYNC_COMPACT_BYTES", DEFAULTS.compactBytes, 1),
     // Node fires a longer timer than this at once.

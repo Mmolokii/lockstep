@@ -26,6 +26,7 @@ export interface Persistence {
   readonly store: DocumentStore;
   readonly flushIntervalMs: number;
   readonly flushMaxBytes: number;
+  readonly maxUnsavedBytes: number;
   readonly compactRows: number;
   readonly compactBytes: number;
   /** How long a room stays in memory after the last client leaves. */
@@ -281,6 +282,11 @@ export class Room {
     return this.writer !== undefined && this.writer.newest > this.writer.stored;
   }
 
+  /** When the oldest unsaved edit arrived (`performance.now()`), if there is one. */
+  get unsavedSince(): number | undefined {
+    return this.writer?.unsavedSince;
+  }
+
   /** Starts no more compactions: a drain has better uses for its time. */
   stopCompacting(): void {
     this.compactor?.stop();
@@ -408,6 +414,14 @@ export class RoomRegistry {
   /** How many rooms hold edits that exist only in memory. */
   get unsavedCount(): number {
     return [...this.rooms.values()].filter((room) => room.unsaved).length;
+  }
+
+  /** How long the oldest unsaved edit in any room has waited, in ms; 0 if there is none. */
+  oldestUnsavedMs(): number {
+    const now = performance.now();
+    let oldest = now;
+    for (const room of this.rooms.values()) oldest = Math.min(oldest, room.unsavedSince ?? now);
+    return now - oldest;
   }
 
   /** Stops every room's writes and timers. */

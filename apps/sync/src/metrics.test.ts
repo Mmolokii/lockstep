@@ -94,7 +94,13 @@ describe("closeCodeLabel", () => {
 
 describe("SyncMetrics", () => {
   it("starts every bounded series at 0 so rates work from the first scrape", () => {
-    const m = new SyncMetrics({ connections: () => 0, rooms: () => 0, draining: () => false });
+    const m = new SyncMetrics({
+      connections: () => 0,
+      rooms: () => 0,
+      unsavedRooms: () => 0,
+      oldestUnsavedMs: () => 0,
+      draining: () => false,
+    });
     const samples = parse(m.render());
     m.stop();
     expect(samples.get('lockstep_sync_rejects_total{reason="slow-consumer"}')).toBe(0);
@@ -107,7 +113,13 @@ describe("SyncMetrics", () => {
   });
 
   it("reports event-loop lag since the last scrape", async () => {
-    const m = new SyncMetrics({ connections: () => 0, rooms: () => 0, draining: () => false });
+    const m = new SyncMetrics({
+      connections: () => 0,
+      rooms: () => 0,
+      unsavedRooms: () => 0,
+      oldestUnsavedMs: () => 0,
+      draining: () => false,
+    });
     // Block the loop for ~60 ms, then let the monitor sample.
     await new Promise((r) => setTimeout(r, 30));
     const until = performance.now() + 60;
