@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 /**
- * Bundles the sync server into one ESM file for production (#47 adds the
+ * Bundles the sync server into one ESM file for production (see the
  * Dockerfile). Every dependency is bundled, so the image needs only Node.
  */
 export async function bundle(outfile: string): Promise<void> {
