@@ -46,6 +46,8 @@ pnpm verify doctor
 | Bundle budgets (after build) | `pnpm check:budgets` |
 | Production sync image: build, run, scrape, drain (needs Docker) | `pnpm check:image` |
 | Migration safety | `pnpm check:migrations --base origin/main` |
+| Apply migrations to the local database (needs `pnpm infra:up`) | `pnpm --filter @lockstep/db migrate` |
+| Create a migration after editing `packages/db/src/schema.ts` | `pnpm --filter @lockstep/db generate --name <what-changed>` |
 | Security checks (audit + authorisation scenario) | `pnpm security:local` |
 | **The whole CI gate, locally** | `pnpm ci:local` |
 
@@ -86,6 +88,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
 | `packages/sync-client` | Browser side of the protocol: handshake, ack-driven status and pending count ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)) |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |
+| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
 | `packages/crdt-lab` | Toy CRDT and convergence harness (never imported by the app) |
 | `verify/` | Verification CLI |
 | `infra/` | Docker Compose, Prometheus, Grafana |
@@ -105,7 +108,8 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | CI tests against the same Postgres and Redis images as local | `check-contract` |
 | Pending work names an open issue | `check-registry`, `check-contract`, `check-budgets` |
 | Bundles stay within budget: per route (what a page downloads) and in total | `e2e/tests/budgets.spec.ts` (Chromium), `check-budgets` ([ADR 0009](docs/adr/0009-route-bundle-budgets.md)) |
-| Migrations are expand-only | `check-migrations` (deploy gate) |
+| Migrations are expand-only, and merged ones never change | `check-migrations` (CI and the deploy gate); the migrator refuses a changed or skipped one |
+| Every schema change has a migration | `packages/db/src/schema.test.ts` |
 | Actions pinned to SHAs; no untrusted data interpolated into `run:`; least-privilege permissions | `scripts/workflows.test.mjs` |
 | CI and local run the same steps | `ci:local` parses `ci.yml` |
 | Conventional PR titles; PRs close an issue | `pr-hygiene.yml` |

@@ -45,6 +45,8 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # check:migrations compares with main
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -61,6 +63,9 @@ jobs:
 
       - name: Turborepo task graph
         run: pnpm check:pipeline
+
+      - name: Migrations are expand-only, and merged ones unchanged
+        run: pnpm check:migrations --base origin/main
 
       - name: Typecheck
         run: pnpm typecheck
@@ -79,6 +84,9 @@ jobs:
 
       - name: Environment reachable (Postgres, Redis)
         run: pnpm verify doctor
+
+      - name: Apply database migrations
+        run: pnpm --filter @lockstep/db migrate
 
       - name: Integration tests (real WebSockets, Postgres, Redis)
         run: pnpm test:integration

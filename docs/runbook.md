@@ -99,6 +99,32 @@ Merging to `main` runs `deploy.yml`: expand-only migration check → staging →
 - **Sync:** redeploy the previous image with `flyctl deploy --image <previous>`.
 - **Migrations are never rolled back.** They're expand-only (`check-migrations`), so old code runs against the new schema.
 
+## Change the database schema · _implemented (#59); hosted database in M3.5 (#50)_
+
+1. Edit `packages/db/src/schema.ts`.
+2. Generate the migration, then read the SQL it wrote:
+
+```bash
+pnpm --filter @lockstep/db generate --name what_changed
+```
+
+3. Apply it to the local database (`pnpm infra:up` first):
+
+```bash
+pnpm --filter @lockstep/db migrate
+```
+
+`migrate` reads `DATABASE_URL`. It runs every new migration in one transaction, so a failure leaves the database as it was. Overlapping deploys wait for each other.
+
+| It says | Do this |
+|---|---|
+| `was changed after it was applied` | Restore the file and put the change in a new migration |
+| `was never applied, but a newer migration was`, or `is not newer than` | Two branches each added a migration. On the branch that merges last, delete its migration (the `.sql`, its snapshot and its journal entry) and generate it again |
+| `lock timeout` | Something held the table for more than 5 s. Nothing was changed, so run it again when that has finished |
+
+- `CREATE INDEX CONCURRENTLY` can't run inside a transaction, so it can't go in a migration yet. Index a large table that way by hand.
+- **Never use `drizzle-kit push`.** It changes the database without leaving a migration.
+
 ## Drain a sync instance · _implemented in the server (#38); deploy drill in M3.5 (#53)_
 
 SIGTERM (or SIGINT) triggers a drain:
