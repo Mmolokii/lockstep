@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { analyse } from "./check-migrations.mjs";
+import { analyse, parseChanges } from "./check-migrations.mjs";
 
 const ids = (sql) => analyse(sql).violations.map((v) => v.id);
 
@@ -69,5 +69,25 @@ describe("contract steps", () => {
 
   it("aren't allowed with a marker that has no issue number", () => {
     assert.equal(analyse("-- lockstep:contract-step\nDROP TABLE x;").ok, false);
+  });
+});
+
+describe("forward-only", () => {
+  const dir = "packages/db/migrations";
+
+  it("accepts new migrations, and changes to anything else", () => {
+    const diff = `A\t${dir}/0001_kind.sql\nM\t${dir}/meta/_journal.json\nM\tpackages/db/src/schema.ts\n`;
+    assert.deepEqual(parseChanges(diff), { added: [`${dir}/0001_kind.sql`], rewritten: [] });
+  });
+
+  it("refuses to edit, delete or rename a migration that's already merged", () => {
+    const diff = `M\t${dir}/0000_a.sql\nD\t${dir}/0001_b.sql\nA\t${dir}/0001_renamed.sql\n`;
+    assert.deepEqual(parseChanges(diff), {
+      added: [`${dir}/0001_renamed.sql`],
+      rewritten: [
+        { file: `${dir}/0000_a.sql`, change: "edited" },
+        { file: `${dir}/0001_b.sql`, change: "deleted or renamed" },
+      ],
+    });
   });
 });

@@ -11,8 +11,12 @@
 // Usage:
 //   pnpm check:migrations                 # every migration file
 //   pnpm check:migrations --base <ref>    # only files changed since <ref>
+//
+// With --base it also checks that migrations are forward-only: a migration that
+// <ref> already has may have run somewhere, so it can't be edited, renamed or
+// deleted. There's no marker for this one. Fix a mistake with a new migration.
 import { execFileSync } from "node:child_process";
-import { existsSync, globSync, readFileSync } from "node:fs";
+import { globSync, readFileSync } from "node:fs";
 
 export const MIGRATIONS_GLOB = "packages/db/migrations/**/*.sql";
 export const CONTRACT_MARKER = /^--\s*lockstep:contract-step\s+#(\d+)\b/m;
@@ -67,13 +71,29 @@ export function analyse(sql) {
   return { ok: violations.length === 0 || contractIssue !== null, contractIssue, violations };
 }
 
+/**
+ * Splits `git diff --name-status --no-renames` output into added migrations and
+ * ones that were changed or deleted. Without rename detection, a rename shows as
+ * a deletion plus an addition.
+ */
+export function parseChanges(nameStatus) {
+  const added = [];
+  const rewritten = [];
+  for (const line of nameStatus.split("\n")) {
+    const [status, file] = line.split("\t");
+    if (!file?.startsWith("packages/db/migrations/") || !file.endsWith(".sql")) continue;
+    if (status === "A") added.push(file);
+    else rewritten.push({ file, change: status === "D" ? "deleted or renamed" : "edited" });
+  }
+  return { added, rewritten };
+}
+
 function changedSince(base) {
-  const out = execFileSync("git", ["diff", "--name-only", "--diff-filter=AM", `${base}...HEAD`], {
-    encoding: "utf8",
-  });
-  return out
-    .split("\n")
-    .filter((f) => f?.endsWith(".sql") && f.startsWith("packages/db/migrations/"));
+  return parseChanges(
+    execFileSync("git", ["diff", "--name-status", "--no-renames", `${base}...HEAD`], {
+      encoding: "utf8",
+    }),
+  );
 }
 
 const isMain = process.argv[1] && new URL(import.meta.url).pathname === process.argv[1];
@@ -82,13 +102,17 @@ if (isMain) {
   process.chdir(root);
   const baseIdx = process.argv.indexOf("--base");
   const base = baseIdx !== -1 ? process.argv[baseIdx + 1] : null;
-  const files = base ? changedSince(base) : globSync(MIGRATIONS_GLOB).sort();
-  const scope = base ? `changed since ${base}` : `matching ${MIGRATIONS_GLOB}`;
+  const { added: files, rewritten } = base
+    ? changedSince(base)
+    : { added: globSync(MIGRATIONS_GLOB).sort(), rewritten: [] };
+  const scope = base ? `added since ${base}` : `matching ${MIGRATIONS_GLOB}`;
   console.log(`check-migrations: ${files.length} migration file(s) ${scope}`);
-  if (!existsSync("packages/db/migrations"))
-    console.log("  (packages/db/migrations doesn't exist yet: it arrives with #59)");
 
-  let failed = 0;
+  let failed = rewritten.length;
+  for (const { file, change } of rewritten) {
+    console.log(`  ✗ ${file}: ${change}, but ${base} already has it`);
+    console.log("      It may have run already. Restore it and add a new migration instead.");
+  }
   for (const file of files) {
     const result = analyse(readFileSync(file, "utf8"));
     if (result.violations.length === 0) {
