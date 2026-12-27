@@ -31,6 +31,8 @@ export interface SyncServerOptions {
   /** Replace updates with a snapshot after this many, or this many bytes of them. */
   compactRows?: number;
   compactBytes?: number;
+  /** How long a room stays in memory after the last client leaves. */
+  roomIdleMs?: number;
   /** How long a client waits for its document to load. */
   loadTimeoutMs?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
@@ -96,6 +98,7 @@ export const DEFAULTS = {
   flushMaxBytes: 64 * 1024,
   compactRows: 1_000,
   compactBytes: 1024 * 1024,
+  roomIdleMs: 10 * 60_000,
   loadTimeoutMs: 5_000,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
@@ -142,6 +145,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       flushMaxBytes: options.flushMaxBytes ?? DEFAULTS.flushMaxBytes,
       compactRows: options.compactRows ?? DEFAULTS.compactRows,
       compactBytes: options.compactBytes ?? DEFAULTS.compactBytes,
+      roomIdleMs: options.roomIdleMs ?? DEFAULTS.roomIdleMs,
       log,
     },
   );

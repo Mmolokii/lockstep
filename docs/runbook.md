@@ -168,6 +168,7 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `upgrade.refused` | debug | `reason`: `draining` |
 | `room.loaded` | info | `docId`, `lastSeq`, `rows`, `bytes`, `durationMs` |
 | `room.load_failed` | warn | `docId`, `error`: a Postgres or network error code. The room's clients get 1013 and retry |
+| `room.evicted` | info | `docId`, `rooms` (how many are left). Nobody was in it for `SYNC_ROOM_IDLE_MS` (10 min) and everything was stored |
 | `room.compacted` | info | `docId`, `seq`, `rows` (updates deleted), `bytes` (snapshot size), `durationMs` |
 | `room.compaction_failed` | warn | `docId`, `seq`, `error`. Nothing is lost; the room tries again after a minute or more |
 | `room.snapshot_invalid` | **error** | `docId`, `seq`, `stage`: `encoded` (the snapshot didn't rebuild the document, so it wasn't saved) or `stored` (Postgres holds different bytes, so it was removed). Every update is kept. It should never happen: report it as a bug |
@@ -208,7 +209,7 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_connections` | gauge | — | Open WebSockets |
 | `lockstep_sync_connections_opened_total` | counter | — | WebSockets accepted on a room path |
 | `lockstep_sync_connections_authenticated_total` | counter | — | Of those, how many authenticated. Authenticated ÷ opened is the connection success SLI |
-| `lockstep_sync_rooms` | gauge | — | Rooms in memory |
+| `lockstep_sync_rooms` | gauge | — | Rooms in memory. Drops 10 minutes after rooms empty. If it only ever rises while connections come and go, look for `room.write_failed`: a room with unsaved edits is never freed |
 | `lockstep_sync_draining` | gauge | — | 1 while draining |
 | `lockstep_sync_messages_received_total`, `lockstep_sync_received_bytes_total` | counter | `type` | Frames and bytes in, by message type. `unparsed`: rejected before decoding (too large, rate-limited, text, malformed) |
 | `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |

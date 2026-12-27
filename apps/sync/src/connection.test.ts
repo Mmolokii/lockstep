@@ -777,6 +777,7 @@ describe("with storage (RFC 0002)", () => {
       flushMaxBytes: 50_000,
       compactRows: 1_000,
       compactBytes: 1_000_000,
+      roomIdleMs: 600_000,
       ...(log && { log }),
     });
   beforeEach(async () => {
@@ -911,6 +912,7 @@ describe("with storage (RFC 0002)", () => {
         release = resolve;
       });
       logged = [];
+      rooms.stop();
       const record = (msg: string, fields?: object) => void logged.push({ msg, fields });
       rooms = registry({ ...silentLogger, info: record, warn: record, error: record });
     });
@@ -965,6 +967,7 @@ describe("with storage (RFC 0002)", () => {
       expect(slow.connection.isOpen).toBe(false);
       expect(rooms.get(DOC).size).toBe(1);
       expect(store.epoch).toBe(before);
+      rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -984,6 +987,7 @@ describe("with storage (RFC 0002)", () => {
       const again = joining();
       await settle();
       expect(again.connection.isOpen).toBe(true);
+      rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
     });
 
@@ -1020,6 +1024,7 @@ describe("with storage (RFC 0002)", () => {
       await settle();
       expect(rooms.get(DOC).size).toBe(0);
       expect(c.peer.sent).toEqual([]);
+      rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
     });
   });

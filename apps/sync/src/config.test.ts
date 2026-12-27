@@ -28,6 +28,7 @@ describe("loadConfig", () => {
       loadTimeoutMs: 5000,
       compactRows: 1000,
       compactBytes: 1_048_576,
+      roomIdleMs: 600_000,
       databaseUrl: url,
     });
     expect([...config.publicKeys.keys()]).toEqual(["k1"]);
@@ -76,6 +77,7 @@ describe("loadConfig", () => {
         SYNC_LOAD_TIMEOUT_MS: "200",
         SYNC_COMPACT_ROWS: "10",
         SYNC_COMPACT_BYTES: "2048",
+        SYNC_ROOM_IDLE_MS: "2147483647",
       }),
     ).toMatchObject({
       flushIntervalMs: 50,
@@ -83,7 +85,11 @@ describe("loadConfig", () => {
       loadTimeoutMs: 200,
       compactRows: 10,
       compactBytes: 2048,
+      roomIdleMs: 2_147_483_647,
     });
+    expect(() => loadConfig({ ...base, SYNC_ROOM_IDLE_MS: "2147483648" })).toThrow(
+      /SYNC_ROOM_IDLE_MS must be ≤/,
+    );
     expect(() => loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "0" })).toThrow(
       /SYNC_FLUSH_INTERVAL_MS/,
     );
