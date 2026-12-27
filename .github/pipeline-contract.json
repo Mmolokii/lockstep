@@ -7,7 +7,7 @@
     },
     "packages/sync-client": {
       "coverage": "critical",
-      "scripts": ["typecheck", "test", "test:coverage"]
+      "scripts": ["typecheck", "test", "test:coverage", "test:integration"]
     },
     "apps/sync": {
       "coverage": "critical",

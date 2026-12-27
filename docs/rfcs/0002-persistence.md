@@ -1,6 +1,6 @@
 # RFC 0002: Persistence
 
-- **Status:** In review
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Issue:** #58
 - **Epic / milestone:** E6 / M4

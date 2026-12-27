@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
+_Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 
 > Narrative status. The [Lockstep board](https://github.com/users/Mmolokii/projects/5) is the system of record for individual issues. How work is run: [docs/process/project-management.md](docs/process/project-management.md).
 
@@ -11,9 +11,9 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 | M0 · Foundations | ✅ Done ([#1](https://github.com/Mmolokii/lockstep/pull/1)) |
 | M1 · CRDT lab | ✅ Done ([#2](https://github.com/Mmolokii/lockstep/pull/2)) |
 | M2 · Local-first editor | ✅ Done ([#29](https://github.com/Mmolokii/lockstep/issues/29): exit test) |
-| M3 · Sync server v1 | 🟡 In progress |
+| M3 · Sync server v1 | ✅ Done ([#170](https://github.com/Mmolokii/lockstep/issues/170): exit test) |
 | M3.5 · First deploy | ⚪ Not started |
-| M4 · Persistence | ⚪ Not started |
+| M4 · Persistence | 🟡 In progress |
 | M5 · Access control | ⚪ Not started |
 | M6a · Collaboration core | ⚪ Not started |
 | M6b · Collaboration complete | ⚪ Not started |
@@ -63,7 +63,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 
 **Next:** M3, the sync server v1 (protocol, sync-client, in-memory rooms, reconnection, fuzz tests)
 
-## M3 status (in progress)
+## M3 status (done)
 
 **Done**
 - **#124** (closes #30): [RFC 0001](docs/rfcs/0001-wire-protocol-v1.md), wire protocol v1. One socket per room ([ADR 0013](docs/adr/0013-one-websocket-per-room.md)); `ack` covers durable state ([ADR 0014](docs/adr/0014-ack-covers-durable-state.md)); version in `auth`, close 4426
@@ -85,7 +85,21 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#44**: sync-client heartbeat. A ping every 20 s from `auth-ok`; no matching pong in 10 s means a dead connection, dropped without waiting for a close handshake and reconnected with backoff. Proven against the real server through a TCP proxy that freezes mid-connection (a real half-open socket): the client detects it, reconnects and syncs the edit typed meanwhile
 - **#45**: sync-client demo hooks. `simulateOffline(true)` closes the socket and blocks every reconnect (retries, the online event, `connect()`) while edits stay pending; turning it off reconnects at once. `setArtificialLatency(0–2000)` delays every frame both ways through a single-timer queue, so frames never reorder when the slider moves. Verified against the real server: edits held while offline arrive after, and a 250 ms setting delays propagation by at least 250 ms
 - **#46**: the editor syncs through the server. `/scratch?doc=<uuid>` keeps its own IndexedDB copy and, once that's loaded, lazily starts the sync client; the header shows its status ("Synced" only after an ack). Tokens come from `POST /api/room-token`, which signs anonymous 5-minute editor tokens when `LOCKSTEP_ANONYMOUS_TOKENS=1` (local and test only; removed by #149). `pnpm keys:dev` writes a local key pair. e2e runs a real sync server: two browser profiles edit one document, inserts and deletes reach the other side, and a late joiner gets the document. Checked over a LAN address on plain http (not a secure context) in Chromium, Firefox and WebKit on one Mac; that found `crypto.randomUUID` (secure contexts only) in the sync client, now replaced. Room route: 335.8 KB gzip in Chromium (Apple M4), within the 350 KB editor budget
-- **#58** (in review): RFC 0002, persistence. It found that once acks wait for Postgres, an older batch's ack could make the client show "synced" for a delete that isn't stored; the RFC adds a server rule to prevent it
+- **#47**: production sync image. A multi-stage Dockerfile puts only the esbuild bundle on Node 24 Alpine (pinned by digest), running as uid 1000. Compose runs it on request (`pnpm sync:up`) with a read-only filesystem and no capabilities, and Prometheus finds it by DNS. `pnpm check:image`, also a CI step, syncs two clients through the real container, waits for the scrape, and checks that stopping it closes clients with 1012 and exits 0
+- **#100**: `verify sync-two-clients` is active. Two production sync clients, against the sync server running as its own process, make 25 rounds of concurrent inserts at one position. It checks byte-identical state, acks read from the wire rather than from the client's own status, and a third client that joins afterwards
+- **#101**: `verify offline-merge` is active. Over 8 rounds, one client goes offline, both sides add and delete lines, and it reconnects. It checks the merged document against the exact set of lines that must survive, that the handshake repeats nothing either side already had, and that the client returns to synced on a covering ack
+- **#102**: `verify malformed-message` is active. 125 sockets each send one bad frame (random, truncated, text, oversized, or carrying a broken update) to a real server process. Each is closed with the right code, and after every one the server still answers `/healthz` and a healthy client's edit is still relayed and acknowledged
+- **#48**: clients survive a server restart. `restart.integration.test.ts` stops the real server process while two people are typing, once with SIGTERM (a deploy) and once with SIGKILL (a crash), and starts an empty one on the same port. Every word comes back from the clients, including those of someone who had already left, and a word deleted during the outage stays deleted
+- **#170**: the exit test, run by hand on 2026-12-27. Two machines on one Wi-Fi network edited one document through the sync server. The server was then stopped with SIGTERM while both were connected and replaced 10 s later by an empty one. Both clients got 1012 and reconnected by themselves, the last one 14 s after the stop, and the text matched on both screens with nothing missing. Not recorded: whether either person typed during those 10 s; `restart.integration.test.ts` covers that case. The second machine also lost its connection twice before the restart and later came back; the server didn't close it, and the cause isn't known
+
+**Exit criterion met:** "Two browsers on different machines edit through the server and survive a server restart; fuzz suite passes; 'synced' driven by acks".
+
+**Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M4, persistence (RFC 0002)
+
+## M4 status (in progress)
+
+**Done**
+- **#58**: [RFC 0002](docs/rfcs/0002-persistence.md), persistence, accepted. It found that once acks wait for Postgres, an older batch's ack could make the client show "synced" for a delete that isn't stored; the RFC adds a server rule to prevent it
 
 ## Known issues
 

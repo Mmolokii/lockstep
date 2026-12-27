@@ -14,6 +14,7 @@ Only the runner (`src/runner.ts`) runs scenarios, and it guarantees three things
 
 - Start your own sync server on **port 0** (OS-assigned) and register it with `ctx.teardown`. Never depend on a server that happens to be running, or on fixed ports.
 - Connect with **Node's built-in `WebSocket`** (no `ws` dependency needed on Node 24) and the real encoders from `@lockstep/protocol`. Hand-write frames only when testing malformed input on purpose.
+- `src/harness.ts` does the three points above and below: `startServer` runs `apps/sync` as a process, and `openClient` returns the production sync client with every frame recorded, so a check can compare what the client claims with what crossed the wire.
 - Authenticate with **real signed room tokens** from a key pair generated per run. Placeholder tokens like `room:user:role` would test an auth path that production doesn't have.
 - **Every step asserts something observable.** A step that returns success without checking anything isn't a check.
 - **Wait on events** (a message, a close code, `/healthz`) with a timeout. Never wait on a fixed sleep alone.

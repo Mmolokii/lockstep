@@ -5,7 +5,7 @@ A real-time collaborative code editor in the browser: live cursors, offline edit
 Lockstep uses [Yjs](https://yjs.dev) as its CRDT and builds everything around it by hand: the sync server and wire protocol, persistence and compaction, per-message permissions, reconnection, horizontal scaling and observability. A built-in devtools panel shows what the sync layer is doing, and every performance number in these docs comes from a measured run.
 
 > [!WARNING]
-> **Under active development.** Lockstep isn't usable yet. Foundations, the CRDT lab and the delivery pipeline are in place; the editor and sync server are being built now (M2–M3). Progress: [PROGRESS.md](PROGRESS.md) · Board: [Lockstep project](https://github.com/users/Mmolokii/projects/5).
+> **Under active development.** Lockstep isn't usable yet. The editor and sync server work together locally (M0–M3); the sync server isn't deployed yet (M3.5), and it keeps documents in memory only until persistence lands (M4). Progress: [PROGRESS.md](PROGRESS.md) · Board: [Lockstep project](https://github.com/users/Mmolokii/projects/5).
 
 ## Architecture
 
@@ -53,7 +53,7 @@ Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 |---|---|
 | `apps/web` | Next.js app |
 | `e2e/` | Playwright end-to-end suite |
-| `apps/sync` | WebSocket sync server (M3, in progress) |
+| `apps/sync` | WebSocket sync server |
 | `packages/protocol` | Wire protocol and close codes |
 | `packages/editor` | CodeMirror 6 editor bound to Yjs |
 | `packages/crdt-lab` | A toy CRDT built from first principles, with convergence tests against it and Yjs |
