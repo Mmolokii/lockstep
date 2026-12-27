@@ -1,6 +1,6 @@
 # Progress
 
-_Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
+_Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 
 > Narrative status. The [Lockstep board](https://github.com/users/Mmolokii/projects/5) is the system of record for individual issues. How work is run: [docs/process/project-management.md](docs/process/project-management.md).
 
@@ -11,7 +11,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 | M0 · Foundations | ✅ Done ([#1](https://github.com/Mmolokii/lockstep/pull/1)) |
 | M1 · CRDT lab | ✅ Done ([#2](https://github.com/Mmolokii/lockstep/pull/2)) |
 | M2 · Local-first editor | ✅ Done ([#29](https://github.com/Mmolokii/lockstep/issues/29): exit test) |
-| M3 · Sync server v1 | 🟡 In progress |
+| M3 · Sync server v1 | ✅ Done ([#170](https://github.com/Mmolokii/lockstep/issues/170): exit test) |
 | M3.5 · First deploy | ⚪ Not started |
 | M4 · Persistence | ⚪ Not started |
 | M5 · Access control | ⚪ Not started |
@@ -63,7 +63,7 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 
 **Next:** M3, the sync server v1 (protocol, sync-client, in-memory rooms, reconnection, fuzz tests)
 
-## M3 status (in progress)
+## M3 status (done)
 
 **Done**
 - **#124** (closes #30): [RFC 0001](docs/rfcs/0001-wire-protocol-v1.md), wire protocol v1. One socket per room ([ADR 0013](docs/adr/0013-one-websocket-per-room.md)); `ack` covers durable state ([ADR 0014](docs/adr/0014-ack-covers-durable-state.md)); version in `auth`, close 4426
@@ -90,6 +90,11 @@ _Last updated: 2026-11-29_ · **Build mode** from M1 on: no learner tasks
 - **#101**: `verify offline-merge` is active. Over 8 rounds, one client goes offline, both sides add and delete lines, and it reconnects. It checks the merged document against the exact set of lines that must survive, that the handshake repeats nothing either side already had, and that the client returns to synced on a covering ack
 - **#102**: `verify malformed-message` is active. 125 sockets each send one bad frame (random, truncated, text, oversized, or carrying a broken update) to a real server process. Each is closed with the right code, and after every one the server still answers `/healthz` and a healthy client's edit is still relayed and acknowledged
 - **#48**: clients survive a server restart. `restart.integration.test.ts` stops the real server process while two people are typing, once with SIGTERM (a deploy) and once with SIGKILL (a crash), and starts an empty one on the same port. Every word comes back from the clients, including those of someone who had already left, and a word deleted during the outage stays deleted
+- **#170**: the exit test, run by hand on 2026-12-27. Two machines on one Wi-Fi network edited one document through the sync server. The server was then stopped with SIGTERM while both were connected and replaced 10 s later by an empty one. Both clients got 1012 and reconnected by themselves, the last one 14 s after the stop, and the text matched on both screens with nothing missing. Not recorded: whether either person typed during those 10 s; `restart.integration.test.ts` covers that case. The second machine also lost its connection twice before the restart and later came back; the server didn't close it, and the cause isn't known
+
+**Exit criterion met:** "Two browsers on different machines edit through the server and survive a server restart; fuzz suite passes; 'synced' driven by acks".
+
+**Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M4, persistence (RFC 0002)
 
 ## Known issues
 
