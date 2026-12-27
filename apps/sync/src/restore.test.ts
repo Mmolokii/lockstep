@@ -17,7 +17,10 @@ function damage(run: () => unknown): string {
   try {
     run();
   } catch (error) {
-    if (error instanceof DamagedDocumentError) return error.message;
+    if (error instanceof DamagedDocumentError) {
+      expect(error.message).toBe(`update ${error.seq} is ${error.problem}`);
+      return error.message;
+    }
     throw error;
   }
   return "nothing";

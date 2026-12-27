@@ -1,7 +1,8 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { CloseCode, isCloseCode, type Message } from "@lockstep/protocol";
-import { Counter, Gauge, Registry } from "./metrics-registry.ts";
+import { Counter, Gauge, Histogram, Registry } from "./metrics-registry.ts";
 import type { VerifyFailure } from "./tokens.ts";
+import type { LostReason } from "./writer.ts";
 
 /** Frames rejected before they were decoded (too large, rate-limited, text, malformed) count as this. */
 export type ReceivedType = Message["type"] | "unparsed";
@@ -104,11 +105,47 @@ export const noopConnectionMetrics: ConnectionMetrics = {
   closed: () => undefined,
 };
 
+/**
+ * Why a document couldn't be opened. `missing` and `unreadable` mean stored
+ * data is damaged; `unavailable` means the database didn't answer properly.
+ */
+export const LOAD_FAILURES = ["missing", "unreadable", "unavailable"] as const;
+export type LoadFailure = (typeof LOAD_FAILURES)[number];
+
+const LOST_REASONS: readonly LostReason[] = ["superseded", "deleted"];
+
+/** What saving and loading report (RFC 0002, #67). Durations are in milliseconds. */
+export interface PersistenceMetrics {
+  /** A batch is in the store. The time is for that write alone, not the wait before it. */
+  flushed(ms: number): void;
+  flushFailed(): void;
+  /** A document was opened, from `rows` updates on top of its snapshot. */
+  loaded(ms: number, rows: number): void;
+  loadFailed(reason: LoadFailure): void;
+  compacted(ms: number): void;
+  writerLost(reason: LostReason): void;
+}
+
+export const noopPersistenceMetrics: PersistenceMetrics = {
+  flushed: () => undefined,
+  flushFailed: () => undefined,
+  loaded: () => undefined,
+  loadFailed: () => undefined,
+  compacted: () => undefined,
+  writerLost: () => undefined,
+};
+
+/** From a local database (a few ms) to the store's 10 s query timeout. */
+const DURATION_BUCKETS = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+/** Compaction starts at 1,000 updates by default, so more than that means it's falling behind. */
+const ROW_BUCKETS = [0, 10, 50, 100, 250, 500, 1_000, 2_500, 5_000];
+
 export interface SyncMetricsSources {
   connections: () => number;
   rooms: () => number;
   unsavedRooms: () => number;
   oldestUnsavedMs: () => number;
+  unsavedBytes: () => number;
   draining: () => boolean;
 }
 
@@ -118,7 +155,7 @@ const PREFIX = "lockstep_sync_";
  * The sync server's metrics. Counts and sizes only: no label ever holds a
  * document ID, user ID or anything a client wrote.
  */
-export class SyncMetrics implements ConnectionMetrics {
+export class SyncMetrics implements ConnectionMetrics, PersistenceMetrics {
   readonly registry = new Registry();
   private readonly connectionsOpened: Counter;
   private readonly connectionsAuthenticated: Counter;
@@ -129,6 +166,13 @@ export class SyncMetrics implements ConnectionMetrics {
   private readonly rejects: Counter;
   private readonly authFailures: Counter;
   private readonly closes: Counter;
+  private readonly flushDuration: Histogram;
+  private readonly flushFailures: Counter;
+  private readonly loadDuration: Histogram;
+  private readonly loadRows: Histogram;
+  private readonly loadFailures: Counter;
+  private readonly compactionDuration: Histogram;
+  private readonly writersLost: Counter;
 
   constructor(sources: SyncMetricsSources) {
     const r = this.registry;
@@ -157,6 +201,58 @@ export class SyncMetrics implements ConnectionMetrics {
         () => sources.oldestUnsavedMs() / 1000,
       ),
     );
+    r.register(
+      new Gauge(
+        `${PREFIX}unsaved_bytes`,
+        "Size of the edits that aren't in Postgres yet, as they arrived.",
+        sources.unsavedBytes,
+      ),
+    );
+    this.flushDuration = r.register(
+      new Histogram(
+        `${PREFIX}flush_duration_seconds`,
+        "Time to write one batch of edits to Postgres. Successful writes only.",
+        DURATION_BUCKETS,
+      ),
+    );
+    this.flushFailures = r.register(
+      new Counter(`${PREFIX}flush_failures_total`, "Failed writes. Each one is retried."),
+    );
+    this.loadDuration = r.register(
+      new Histogram(
+        `${PREFIX}load_duration_seconds`,
+        "Time to read a document from Postgres and rebuild it. Successful loads only.",
+        DURATION_BUCKETS,
+      ),
+    );
+    this.loadRows = r.register(
+      new Histogram(
+        `${PREFIX}load_rows`,
+        "Updates read on top of the snapshot when a document was loaded.",
+        ROW_BUCKETS,
+      ),
+    );
+    this.loadFailures = r.register(
+      new Counter(`${PREFIX}load_failures_total`, "Documents that couldn't be opened, by reason.", [
+        "reason",
+      ]),
+    );
+    for (const reason of LOAD_FAILURES) this.loadFailures.init({ reason });
+    this.compactionDuration = r.register(
+      new Histogram(
+        `${PREFIX}compaction_duration_seconds`,
+        "Time to replace a document's updates with a snapshot. Successful compactions only.",
+        DURATION_BUCKETS,
+      ),
+    );
+    this.writersLost = r.register(
+      new Counter(
+        `${PREFIX}writers_lost_total`,
+        "Rooms closed because this server may no longer save the document, by reason.",
+        ["reason"],
+      ),
+    );
+    for (const reason of LOST_REASONS) this.writersLost.init({ reason });
     r.register(
       new Gauge(`${PREFIX}draining`, "1 while the server is draining (#38).", () =>
         sources.draining() ? 1 : 0,
@@ -290,5 +386,30 @@ export class SyncMetrics implements ConnectionMetrics {
 
   closed(initiator: "server" | "client", code: number | undefined): void {
     this.closes.inc({ initiator, code: closeCodeLabel(code) });
+  }
+
+  flushed(ms: number): void {
+    this.flushDuration.observe(ms / 1000);
+  }
+
+  flushFailed(): void {
+    this.flushFailures.inc();
+  }
+
+  loaded(ms: number, rows: number): void {
+    this.loadDuration.observe(ms / 1000);
+    this.loadRows.observe(rows);
+  }
+
+  loadFailed(reason: LoadFailure): void {
+    this.loadFailures.inc({ reason });
+  }
+
+  compacted(ms: number): void {
+    this.compactionDuration.observe(ms / 1000);
+  }
+
+  writerLost(reason: LostReason): void {
+    this.writersLost.inc({ reason });
   }
 }

@@ -7,6 +7,7 @@ import {
   type CompactorOptions,
 } from "./compactor.ts";
 import { silentLogger } from "./log.ts";
+import { noopPersistenceMetrics } from "./metrics.ts";
 import { HeldStore } from "./testing/held-store.ts";
 
 beforeEach(() => {
@@ -25,6 +26,7 @@ function setup(options: Partial<CompactorOptions> = {}) {
   const logged: { msg: string; fields: Record<string, unknown> }[] = [];
   const record = (msg: string, fields: object = {}) =>
     void logged.push({ msg, fields: { ...fields } });
+  const compacted: number[] = [];
   const compactor = new Compactor({
     docId: "d",
     doc,
@@ -36,11 +38,12 @@ function setup(options: Partial<CompactorOptions> = {}) {
     bytes: 0,
     queue: new CompactionQueue(),
     log: { ...silentLogger, info: record, warn: record, error: record },
+    metrics: { ...noopPersistenceMetrics, compacted: (ms) => compacted.push(ms) },
     ...options,
   });
   const save = vi.spyOn(store, "saveSnapshot");
   const drop = vi.spyOn(store, "deleteCovered");
-  return { store, doc, compactor, logged, save, drop };
+  return { store, doc, compactor, logged, compacted, save, drop };
 }
 
 describe("Compactor", () => {
@@ -73,6 +76,29 @@ describe("Compactor", () => {
     loaded.compactor.stored(3, 1);
     await settle();
     expect(loaded.save).toHaveBeenCalledTimes(1);
+  });
+
+  it("times what it did, and only when it worked", async () => {
+    const { compactor, compacted, save, drop } = setup({ compactRows: 1 });
+    save.mockImplementationOnce(
+      () => new Promise((resolve) => setTimeout(() => resolve(true), 120)),
+    );
+    compactor.stored(1, 1);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(compacted).toEqual([120]);
+    // Another server has it, the snapshot is bad, or the store fails.
+    save.mockResolvedValueOnce(false);
+    compactor.stored(2, 1);
+    await settle();
+    drop.mockResolvedValueOnce({ kind: "mismatch" });
+    compactor.stored(3, 1);
+    await settle();
+    await vi.advanceTimersByTimeAsync(COMPACT_RETRY_MS);
+    save.mockRejectedValueOnce(new Error("down"));
+    compactor.stored(4, 1);
+    await settle();
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(compacted).toEqual([120]);
   });
 
   it("keeps counting updates that are stored while it runs", async () => {

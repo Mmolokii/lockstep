@@ -146,6 +146,14 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   /** Sockets that answered the last ping, and each room socket's connection. */
   const alive = new WeakSet<WebSocket>();
   const connectionOf = new WeakMap<WebSocket, Connection>();
+  const metrics = new SyncMetrics({
+    connections: () => wss.clients.size,
+    rooms: () => rooms.count,
+    unsavedRooms: () => rooms.unsavedCount,
+    oldestUnsavedMs: () => rooms.oldestUnsavedMs(),
+    unsavedBytes: () => rooms.unsavedBytes(),
+    draining: () => drainPromise !== undefined,
+  });
   const rooms = new RoomRegistry(
     maxDocBytes,
     options.store && {
@@ -157,15 +165,9 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       compactBytes: options.compactBytes ?? DEFAULTS.compactBytes,
       roomIdleMs: options.roomIdleMs ?? DEFAULTS.roomIdleMs,
       log,
+      metrics,
     },
   );
-  const metrics = new SyncMetrics({
-    connections: () => wss.clients.size,
-    rooms: () => rooms.count,
-    unsavedRooms: () => rooms.unsavedCount,
-    oldestUnsavedMs: () => rooms.oldestUnsavedMs(),
-    draining: () => drainPromise !== undefined,
-  });
 
   // ADR 0012: liveness says the process answers; readiness says it should get
   // new connections, which is false only while draining. Neither checks

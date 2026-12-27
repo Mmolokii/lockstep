@@ -1,7 +1,7 @@
 /**
- * A minimal Prometheus registry (#41): counters and gauges, rendered in the
- * text exposition format 0.0.4. It's small on purpose; see the PR for why
- * not prom-client.
+ * A minimal Prometheus registry (#41): counters, gauges and histograms (#67),
+ * rendered in the text exposition format 0.0.4. It's small on purpose; see #41's PR for
+ * why not prom-client.
  *
  * Label sets are fixed when a metric is declared and their values come from
  * closed sets in the caller, so a client can't create new series.
@@ -28,7 +28,16 @@ function formatValue(value: number): string {
 }
 
 interface Metric {
+  readonly name: string;
   render(): string;
+}
+
+function checkName(name: string): void {
+  if (!NAME.test(name)) throw new Error(`invalid metric name "${name}"`);
+}
+
+function header(name: string, help: string, type: string): string[] {
+  return [`# HELP ${name} ${escapeHelp(help)}`, `# TYPE ${name} ${type}`];
 }
 
 abstract class Series implements Metric {
@@ -44,7 +53,7 @@ abstract class Series implements Metric {
     type: "counter" | "gauge",
     labelNames: readonly string[],
   ) {
-    if (!NAME.test(name)) throw new Error(`invalid metric name "${name}"`);
+    checkName(name);
     for (const label of labelNames) {
       if (!LABEL.test(label) || label.startsWith("__")) {
         throw new Error(`invalid label name "${label}" on ${name}`);
@@ -73,10 +82,7 @@ abstract class Series implements Metric {
 
   render(): string {
     this.refresh();
-    const lines = [
-      `# HELP ${this.name} ${escapeHelp(this.help)}`,
-      `# TYPE ${this.name} ${this.type}`,
-    ];
+    const lines = header(this.name, this.help, this.type);
     if (this.labelNames.length === 0 && this.values.size === 0) {
       lines.push(`${this.name} 0`);
     }
@@ -124,12 +130,55 @@ export class Gauge extends Series {
   }
 }
 
+/** Counts observations in buckets, so Prometheus can estimate percentiles across servers. */
+export class Histogram implements Metric {
+  readonly name: string;
+  private readonly help: string;
+  /** Upper bounds, inclusive. The last bucket, +Inf, is implied. */
+  private readonly bounds: readonly number[];
+  /** Observations per bucket, not yet cumulative. One more than `bounds`, for +Inf. */
+  private readonly counts: number[];
+  private sum = 0;
+
+  constructor(name: string, help: string, bounds: readonly number[]) {
+    checkName(name);
+    if (bounds.length === 0 || !bounds.every((b, i) => i === 0 || b > (bounds[i - 1] as number))) {
+      throw new Error(`the buckets of ${name} must increase`);
+    }
+    this.name = name;
+    this.help = help;
+    this.bounds = bounds;
+    this.counts = new Array<number>(bounds.length + 1).fill(0);
+  }
+
+  observe(value: number): void {
+    // A negative or missing value would break the sum for good.
+    if (!(value >= 0)) throw new Error(`${this.name} can't observe ${value}`);
+    const found = this.bounds.findIndex((bound) => value <= bound);
+    const bucket = found === -1 ? this.bounds.length : found;
+    this.counts[bucket] = (this.counts[bucket] as number) + 1;
+    this.sum += value;
+  }
+
+  render(): string {
+    const lines = header(this.name, this.help, "histogram");
+    let total = 0;
+    for (const [i, count] of this.counts.entries()) {
+      total += count;
+      const le = formatValue(this.bounds[i] ?? Number.POSITIVE_INFINITY);
+      lines.push(`${this.name}_bucket{le="${le}"} ${total}`);
+    }
+    lines.push(`${this.name}_sum ${formatValue(this.sum)}`, `${this.name}_count ${total}`);
+    return lines.join("\n");
+  }
+}
+
 export class Registry {
   private readonly metrics: Metric[] = [];
   private readonly names = new Set<string>();
   private readonly hooks: (() => void)[] = [];
 
-  register<M extends Series>(metric: M): M {
+  register<M extends Metric>(metric: M): M {
     if (this.names.has(metric.name)) throw new Error(`metric "${metric.name}" registered twice`);
     this.names.add(metric.name);
     this.metrics.push(metric);

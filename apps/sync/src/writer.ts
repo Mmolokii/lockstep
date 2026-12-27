@@ -1,6 +1,7 @@
 import type { DocumentStore } from "@lockstep/db/store";
 import * as Y from "yjs";
 import type { Logger } from "./log.ts";
+import type { PersistenceMetrics } from "./metrics.ts";
 
 /** Why a room can no longer write its document. */
 export type LostReason = "superseded" | "deleted";
@@ -18,6 +19,7 @@ export interface WriterOptions {
   /** Past this many bytes waiting, keep none of them and save from the document instead. */
   readonly maxUnsavedBytes: number;
   readonly log: Logger;
+  readonly metrics: PersistenceMetrics;
   /** A batch is in the store. `batch` counts from 1; `seq` is its number in the document. */
   readonly onCommit: (batch: number, seq: number, bytes: number) => void;
   /** The store refused the write for good. Called once, and nothing is written afterwards. */
@@ -42,6 +44,8 @@ interface Batch {
   readonly vector: Uint8Array;
   /** When its oldest edit arrived. */
   readonly since: number;
+  /** The size of its edits as they arrived. Merged, they can be smaller. */
+  readonly bytes: number;
 }
 
 /**
@@ -63,6 +67,10 @@ export class RoomWriter {
   private bufferedSince: number | undefined;
   /** The same for the batch being written. */
   private writingSince: number | undefined;
+  /** Bytes of edits that arrived and aren't being written, still counted if the buffer is dropped. */
+  private waitingBytes = 0;
+  /** The same for the batch being written. */
+  private writingBytes = 0;
   /** The batch that new updates join. */
   private open = 1;
   private committed = 0;
@@ -101,6 +109,11 @@ export class RoomWriter {
     return this.stopped ? undefined : (this.writingSince ?? this.bufferedSince);
   }
 
+  /** The size of every unsaved edit, as it arrived. */
+  get unsavedBytes(): number {
+    return this.stopped ? 0 : this.writingBytes + this.waitingBytes;
+  }
+
   /** The document's state vector when the newest stored batch was cut. */
   get storedVector(): Uint8Array {
     return this.vector;
@@ -109,6 +122,7 @@ export class RoomWriter {
   add(update: Uint8Array): void {
     if (this.stopped) return;
     this.bufferedSince ??= performance.now();
+    this.waitingBytes += update.length;
     if (!this.collapsed) {
       this.buffer.push(update);
       this.bufferedBytes += update.length;
@@ -176,6 +190,7 @@ export class RoomWriter {
       update,
       vector: Y.encodeStateVector(doc),
       since: this.bufferedSince ?? performance.now(),
+      bytes: this.waitingBytes,
     };
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -185,6 +200,8 @@ export class RoomWriter {
     this.collapsed = false;
     this.overdue = false;
     this.writingSince = batch.since;
+    this.waitingBytes = 0;
+    this.writingBytes = batch.bytes;
     return batch;
   }
 
@@ -192,6 +209,8 @@ export class RoomWriter {
   private putBack(batch: Batch): void {
     this.bufferedSince = batch.since;
     this.writingSince = undefined;
+    this.waitingBytes += batch.bytes;
+    this.writingBytes = 0;
     // Dropped while this was being written: the document has these edits too.
     if (this.collapsed) return;
     this.buffer.unshift(batch.update);
@@ -201,10 +220,11 @@ export class RoomWriter {
 
   /** Writes what is waiting, retrying until it's stored, refused or stopped. */
   private async write(): Promise<void> {
-    const { docId, store, epoch, log } = this.options;
+    const { docId, store, epoch, log, metrics } = this.options;
     this.writing = true;
     for (let attempt = 0; !this.stopped; attempt++) {
       const batch = this.cut();
+      const startedAt = performance.now();
       try {
         // A retry may store the same edits twice, if only the answer was lost. Yjs ignores that.
         const result = await store.append(docId, epoch, batch.update);
@@ -215,11 +235,13 @@ export class RoomWriter {
           this.options.onLost(result.kind);
           return;
         }
+        metrics.flushed(performance.now() - startedAt);
         if (attempt > 0) log.info("room.write_recovered", { docId, attempts: attempt + 1 });
         this.committed = batch.number;
         this.vector = batch.vector;
         this.writing = false;
         this.writingSince = undefined;
+        this.writingBytes = 0;
         this.options.onCommit(batch.number, result.seq, batch.update.length);
         // After onCommit, so whoever waits for this knows the acks have gone out.
         const done = this.waiting.filter((w) => w.batch <= batch.number);
@@ -233,6 +255,7 @@ export class RoomWriter {
         if (this.stopped) return;
         // A code or class name only: a driver's message can quote what was sent.
         const { code, name } = error as { code?: string; name?: string };
+        metrics.flushFailed();
         log.warn("room.write_failed", {
           docId,
           attempt: attempt + 1,

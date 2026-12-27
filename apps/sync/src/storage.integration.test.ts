@@ -1,4 +1,4 @@
-// Saving and loading against real Postgres (#60, #61, #62, #63, #64, RFC 0002). Needs `pnpm infra:up`.
+// Saving and loading against real Postgres (#60, #61, #62, #63, #64, #67, RFC 0002). Needs `pnpm infra:up`.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -402,6 +402,73 @@ describe("idle rooms", () => {
     const back = await join(port);
     await expect.poll(() => back.doc.getText("content").toString()).toBe("saved before it's freed");
     expect(roomCount()).toBe("1");
+  });
+});
+
+describe("the metrics (#67)", () => {
+  /** Reads one value over HTTP from the given server, as Prometheus does. */
+  async function scraped(server: SyncServer, name: string): Promise<number> {
+    const res = await fetch(`http://127.0.0.1:${server.metricsPort}/metrics`);
+    const line = (await res.text()).split("\n").find((l) => l.startsWith(`lockstep_sync_${name} `));
+    if (line === undefined) throw new Error(`no metric ${name}`);
+    return Number(line.split(" ")[1]);
+  }
+  const open = async (options: Partial<SyncServerOptions> = {}) => {
+    const port = await start({ metricsPort: 0, flushIntervalMs: 5, ...options });
+    return { port, server: servers.at(-1) as SyncServer };
+  };
+  const word = async (client: Awaited<ReturnType<typeof join>>, text: string) => {
+    client.doc.getText("content").insert(0, text);
+    await client.waitUntilSynced();
+  };
+
+  it("show what saving, compacting and loading did", async () => {
+    const first = await open({ compactRows: 3 });
+    const a = await join(first.port);
+    expect(await scraped(first.server, "load_duration_seconds_count")).toBe(1);
+    expect(await scraped(first.server, 'load_rows_bucket{le="0"}')).toBe(1);
+    for (const text of ["one ", "two ", "three ", "four ", "five "]) {
+      await word(a, text);
+      if (text === "three ") await expect.poll(async () => (await rows()).length).toBe(0);
+    }
+    expect(await scraped(first.server, "flush_duration_seconds_count")).toBe(5);
+    expect(await scraped(first.server, "flush_duration_seconds_sum")).toBeGreaterThan(0);
+    expect(await scraped(first.server, "flush_failures_total")).toBe(0);
+    await expect.poll(() => scraped(first.server, "compaction_duration_seconds_count")).toBe(1);
+    expect(await scraped(first.server, "unsaved_bytes")).toBe(0);
+
+    // Two updates follow the snapshot. Opening the document takes it from the first server.
+    const second = await open();
+    await join(second.port);
+    expect(await scraped(second.server, "load_rows_sum")).toBe(2);
+    a.doc.getText("content").insert(0, "too late ");
+    await a.closed;
+    expect(await scraped(first.server, 'writers_lost_total{reason="superseded"}')).toBe(1);
+    expect(await scraped(first.server, "flush_duration_seconds_count")).toBe(5);
+  });
+
+  it("say why a document couldn't be opened", async () => {
+    const writer = await open();
+    const client = await join(writer.port);
+    for (const text of ["one ", "two ", "three "]) await word(client, text);
+    await writer.server.close();
+    const { port, server } = await open();
+    const failures = () =>
+      Promise.all(
+        ["missing", "unreadable", "unavailable"].map((reason) =>
+          scraped(server, `load_failures_total{reason="${reason}"}`),
+        ),
+      );
+    await sql.query("UPDATE doc_updates SET update = $2 WHERE doc_id = $1 AND seq = 2", [
+      docId,
+      Buffer.from([9, 9, 9]),
+    ]);
+    await connect(port).closed;
+    expect(await failures()).toEqual([0, 1, 0]);
+    await sql.query("DELETE FROM doc_updates WHERE doc_id = $1 AND seq = 2", [docId]);
+    await connect(port).closed;
+    expect(await failures()).toEqual([1, 1, 0]);
+    expect(await scraped(server, "load_duration_seconds_count")).toBe(0);
   });
 });
 
