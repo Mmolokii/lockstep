@@ -56,6 +56,7 @@ Contributors and AI agents: start with [AGENTS.md](AGENTS.md).
 | `apps/sync` | WebSocket sync server |
 | `packages/protocol` | Wire protocol and close codes |
 | `packages/editor` | CodeMirror 6 editor bound to Yjs |
+| `packages/db` | Postgres schema and migrations |
 | `packages/crdt-lab` | A toy CRDT built from first principles, with convergence tests against it and Yjs |
 | `infra/` | Docker Compose, Prometheus, Grafana |
 | `docs/` | ADRs, prior art, protocol, runbook |
