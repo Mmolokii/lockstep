@@ -164,6 +164,18 @@ ADR 0008 proposed one transaction for all of it. That's equally safe against cra
 - **Eviction (#63):** a room with no clients for **10 minutes** is flushed and freed. ADR 0010 asks for a generous delay, since reloading costs a trip to Frankfurt. Someone joining cancels it. A room that can't be flushed stays.
 - **Drain (#64):** on SIGTERM, stop accepting connections, flush every room, send the acks, then close with 1012. All of it fits in the existing 4 s budget. Edits still unsaved when it runs out were never acknowledged, so clients bring them back. The log says how many rooms that was.
 
+  > **Added while building #64:** each room is saved before its own clients are closed. Closed first, they could reconnect to another server, which would take the document over before this one had saved it. Clients in a room that is already saved don't wait for the others. If saving takes more than three quarters of the budget (3 s), the rest are closed with 1012 anyway, because a clean close makes them reconnect at once. Saving goes on until the budget ends.
+  >
+  > Measured on an Apple M4 with Postgres in Docker, one client and one unsaved edit per room, 3 runs each. The 160 ms is an assumed round trip to Frankfurt, added by a proxy; the real one is measured in M3.5.
+  >
+  > | Unsaved rooms | Drain, no added delay | Drain, 160 ms round trip |
+  > |---|---|---|
+  > | 1 | 1–2 ms | 164–168 ms |
+  > | 50 | 7–10 ms | 839–843 ms |
+  > | 200 | 20–26 ms | 3,339–3,365 ms |
+  >
+  > The store has 10 connections, so with that delay the time grows by about 160 ms for every 10 rooms. In the slowest case every room was saved, but 30 of the 200 clients were closed before their ack and would confirm on reconnecting. Much beyond 200 rooms with edits from the last half second, some wouldn't be saved in time. The M7 load test should check this.
+
 ### Postgres unavailable (#65)
 
 Flushes retry with capped, jittered backoff. Meanwhile:

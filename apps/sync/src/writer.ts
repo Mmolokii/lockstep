@@ -51,6 +51,8 @@ export class RoomWriter {
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private wake: (() => void) | undefined;
+  /** Callers of `save`, each waiting for a batch. */
+  private waiting: { batch: number; resolve: () => void }[] = [];
 
   constructor(options: WriterOptions) {
     this.options = options;
@@ -86,10 +88,26 @@ export class RoomWriter {
     this.stopped = true;
     clearTimeout(this.timer);
     this.wake?.();
+    for (const { resolve } of this.waiting.splice(0)) resolve();
+  }
+
+  /**
+   * Writes everything held now without waiting for the interval, or for the
+   * pause after a failed write. Resolves when it's stored, or when the writer
+   * stops: compare `newest` with `stored` to tell which.
+   */
+  save(): Promise<void> {
+    const batch = this.newest;
+    if (this.stopped || batch <= this.committed) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.waiting.push({ batch, resolve });
+      this.flush();
+      this.wake?.();
+    });
   }
 
   /** Writes what is waiting now, or right after the write in progress. */
-  flush(): void {
+  private flush(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (this.writing) {
@@ -128,6 +146,10 @@ export class RoomWriter {
         this.vector = vector;
         this.writing = false;
         this.options.onCommit(batch, result.seq, update.length);
+        // After onCommit, so whoever waits for this knows the acks have gone out.
+        const done = this.waiting.filter((w) => w.batch <= batch);
+        this.waiting = this.waiting.filter((w) => w.batch > batch);
+        for (const { resolve } of done) resolve();
         if (this.overdue || this.bufferedBytes >= this.options.flushMaxBytes) this.flush();
         return;
       } catch (error) {

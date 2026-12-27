@@ -149,6 +149,70 @@ describe("RoomWriter", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("saves at once when asked, and resolves after the commit is announced", async () => {
+    const { store, writer, commits, type } = setup();
+    await writer.save();
+    type("a");
+    let saved = false;
+    const saving = writer.save().then(() => {
+      saved = true;
+      expect(commits).toEqual([1]);
+    });
+    await settle();
+    expect(saved).toBe(false);
+    await store.only.commit();
+    await saving;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("saves what is waiting behind a write in progress, but not what comes later", async () => {
+    const { store, writer, commits, type } = setup();
+    type("a");
+    await vi.advanceTimersByTimeAsync(500);
+    type("b");
+    let saved = false;
+    void writer.save().then(() => {
+      saved = true;
+    });
+    await store.only.commit();
+    await settle();
+    expect(saved).toBe(false);
+    type("c");
+    await store.only.commit();
+    await settle();
+    expect(saved).toBe(true);
+    expect(commits).toEqual([1, 2]);
+    expect(writer.newest).toBe(3);
+  });
+
+  it("cuts short the pause after a failed write when asked to save", async () => {
+    const { store, writer, commits, type } = setup();
+    type("a");
+    await vi.advanceTimersByTimeAsync(500);
+    await store.only.fail();
+    const saving = writer.save();
+    await settle();
+    await store.only.commit();
+    await saving;
+    expect(commits).toEqual([1]);
+  });
+
+  it("resolves a save that can't happen, because the writer stopped or lost the document", async () => {
+    const stopped = setup();
+    stopped.type("a");
+    const first = stopped.writer.save();
+    stopped.writer.stop();
+    await first;
+    await stopped.writer.save();
+    expect(stopped.writer.newest).toBeGreaterThan(stopped.writer.stored);
+    const lost = setup();
+    lost.type("a");
+    const second = lost.writer.save();
+    await settle();
+    await lost.store.only.refuse("superseded");
+    await second;
+  });
+
   it("stops while waiting, writing or retrying, and leaves no timer", async () => {
     for (const phase of ["waiting", "writing", "retrying"]) {
       const { store, writer, commits, type } = setup();

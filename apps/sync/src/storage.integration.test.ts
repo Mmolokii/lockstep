@@ -1,4 +1,4 @@
-// Saving and loading against real Postgres (#60, #61, #62, #63, RFC 0002). Needs `pnpm infra:up`.
+// Saving and loading against real Postgres (#60, #61, #62, #63, #64, RFC 0002). Needs `pnpm infra:up`.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -402,5 +402,65 @@ describe("idle rooms", () => {
     const back = await join(port);
     await expect.poll(() => back.doc.getText("content").toString()).toBe("saved before it's freed");
     expect(roomCount()).toBe("1");
+  });
+});
+
+describe("SIGTERM (#64)", () => {
+  /** The saved document, opened by a new server for someone with an empty browser. */
+  async function reopened(): Promise<Y.Doc> {
+    await join(await start());
+    return servers.at(-1)?.rooms.get(docId).doc as Y.Doc;
+  }
+
+  it("saves and acknowledges everything before the clients are closed", async () => {
+    // The interval is a minute, so only the drain can save this.
+    const port = await spawnServer("src/main.ts", { SYNC_FLUSH_INTERVAL_MS: "60000" });
+    const exited = once(child as ChildProcess, "exit");
+    const [a, b] = [await join(port), await join(port)];
+    const text = a.doc.getText("content");
+    text.insert(0, "hello world");
+    text.delete(0, 6);
+    b.doc.getText("content").insert(0, "and ");
+    const same = () => Y.equalSnapshots(Y.snapshot(a.doc), Y.snapshot(b.doc));
+    await expect.poll(same).toBe(true);
+    expect([a.isSynced(), b.isSynced()]).toEqual([false, false]);
+    expect(await rows()).toEqual([]);
+
+    child?.kill("SIGTERM");
+    expect((await a.closed).code).toBe(CloseCode.ServiceRestart);
+    expect((await b.closed).code).toBe(CloseCode.ServiceRestart);
+    expect([a.isSynced(), b.isSynced()]).toEqual([true, true]);
+    expect(await exited).toEqual([0, null]);
+    expect(Y.equalSnapshots(Y.snapshot(await reopened()), Y.snapshot(a.doc))).toBe(true);
+  });
+
+  it("loses nothing acknowledged when it comes while two people are typing", async () => {
+    const port = await spawnServer("src/main.ts", { SYNC_FLUSH_INTERVAL_MS: "20" });
+    const exited = once(child as ChildProcess, "exit");
+    const people = [await join(port), await join(port)];
+    const typing = people.map((p) =>
+      setInterval(() => {
+        const text = p.doc.getText("content");
+        text.insert(text.length, "x");
+      }, 2),
+    );
+    try {
+      await expect.poll(async () => (await rows()).length).toBeGreaterThan(5);
+      child?.kill("SIGTERM");
+      const closes = await Promise.all(people.map((p) => p.closed));
+      expect(closes.map((c) => c.code)).toEqual([1012, 1012]);
+    } finally {
+      for (const t of typing) clearInterval(t);
+    }
+    expect(await exited).toEqual([0, null]);
+    const stored = Y.decodeStateVector(Y.encodeStateVector(await reopened()));
+    let acked = 0;
+    for (const p of people) {
+      for (const [client, clock] of p.lastAck() as Map<number, number>) {
+        expect(stored.get(client) ?? 0).toBeGreaterThanOrEqual(clock);
+        acked += clock;
+      }
+    }
+    expect(acked).toBeGreaterThan(20);
   });
 });

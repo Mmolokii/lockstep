@@ -128,6 +128,11 @@ export class Connection {
     return this.state.kind === "open";
   }
 
+  /** The room this connection is in, once it has joined. */
+  get room(): Room | undefined {
+    return this.state.kind === "open" ? this.state.room : undefined;
+  }
+
   /** Called for every frame. `binary` is false for a text frame. */
   receive(data: Uint8Array, binary: boolean): void {
     if (this.state.kind === "closed") return;

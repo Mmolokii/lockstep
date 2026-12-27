@@ -63,6 +63,8 @@ export interface DrainResult {
   clients: number;
   /** Of those, how many hadn't closed by the budget and were destroyed. */
   terminated: number;
+  /** Rooms with edits that couldn't be saved in time. Those were never acknowledged. */
+  unsavedRooms: number;
   durationMs: number;
 }
 
@@ -75,15 +77,19 @@ export interface SyncServer {
   /** True once a drain has begun: readiness reports false (#39). */
   isDraining(): boolean;
   /**
-   * Graceful shutdown (#38): stop accepting connections, close every client
-   * with 1012 so it reconnects elsewhere, and destroy whatever hasn't closed
-   * by the budget. Calling it again returns the same drain.
+   * Graceful shutdown (#38, #64): stop accepting connections, save every room,
+   * close each client with 1012 once its room is saved so it reconnects
+   * elsewhere, and destroy whatever hasn't closed by the budget. Calling it
+   * again returns the same drain.
    */
   drain(budgetMs?: number): Promise<DrainResult>;
   /** Open WebSockets, including ones closing but not yet destroyed. */
   socketCount(): number;
   close(): Promise<void>;
 }
+
+/** The part of a drain's budget that saving may use before clients are closed regardless. */
+const DRAIN_SAVE_SHARE = 0.75;
 
 /** Defaults from RFC 0001, and RFC 0002 for the storage settings. */
 export const DEFAULTS = {
@@ -315,41 +321,73 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     metricsHttp?.closeAllConnections();
   };
 
-  const drain = (budgetMs = drainBudgetMs): Promise<DrainResult> => {
-    drainPromise ??= new Promise<DrainResult>((resolve) => {
-      const started = performance.now();
-      clearInterval(heartbeat);
-      const open = new Set(wss.clients);
-      const clients = open.size;
-      let terminated = 0;
-      // Resolves only once every socket has really closed, including destroyed ones.
-      const done = () => {
-        clearTimeout(deadline);
-        rooms.stop();
-        wss.close();
-        // The listener stayed open so health checks could see "draining"; close it now.
-        http.close();
-        http.closeAllConnections();
-        stopMetrics();
-        resolve({ clients, terminated, durationMs: Math.round(performance.now() - started) });
-      };
-      const deadline = setTimeout(() => {
-        terminated = open.size;
-        for (const ws of open) ws.terminate();
-      }, budgetMs);
-      if (clients === 0) {
-        done();
-        return;
-      }
-      for (const ws of open) {
-        ws.once("close", () => {
-          open.delete(ws);
-          if (open.size === 0) done();
-        });
-        connectionOf.get(ws)?.closedByServer(CloseCode.ServiceRestart, "server restarting");
-        ws.close(CloseCode.ServiceRestart, "server restarting");
-      }
+  const runDrain = async (budgetMs: number): Promise<DrainResult> => {
+    const started = performance.now();
+    clearInterval(heartbeat);
+    rooms.stopCompacting();
+    const open = new Set(wss.clients);
+    const clients = open.size;
+    let terminated = 0;
+
+    let budgetSpent: () => void = () => undefined;
+    const deadline = new Promise<void>((resolve) => {
+      budgetSpent = resolve;
     });
+    const budgetTimer = setTimeout(() => {
+      terminated = open.size;
+      for (const ws of open) ws.terminate();
+      budgetSpent();
+    }, budgetMs);
+
+    const unclosed = new Set(open);
+    const closeClient = (ws: WebSocket) => {
+      if (!unclosed.delete(ws)) return;
+      connectionOf.get(ws)?.closedByServer(CloseCode.ServiceRestart, "server restarting");
+      ws.close(CloseCode.ServiceRestart, "server restarting");
+    };
+    // If Postgres isn't answering, clients still need time for a clean close.
+    const closeBy = setTimeout(() => {
+      for (const ws of unclosed) closeClient(ws);
+    }, budgetMs * DRAIN_SAVE_SHARE);
+
+    // Resolves only once every socket has really closed, including destroyed ones.
+    const allClosed = Promise.all(
+      [...open].map(
+        (ws) =>
+          new Promise<void>((resolve) => {
+            ws.once("close", () => {
+              open.delete(ws);
+              resolve();
+            });
+          }),
+      ),
+    );
+    // Each room is saved before its clients leave. Closed first, they could reconnect
+    // elsewhere, and that server would take the document over before it was saved.
+    for (const ws of open) {
+      const room = connectionOf.get(ws)?.room;
+      if (room === undefined) closeClient(ws);
+      else void room.save().then(() => closeClient(ws));
+    }
+    await allClosed;
+    clearTimeout(closeBy);
+    // Edits that arrived during the save were never acknowledged, so clients keep
+    // them. Saving them too covers someone who doesn't come back.
+    await Promise.race([rooms.save(), deadline]);
+    clearTimeout(budgetTimer);
+
+    const unsavedRooms = rooms.unsavedCount;
+    rooms.stop();
+    wss.close();
+    // The listener stayed open so health checks could see "draining"; close it now.
+    http.close();
+    http.closeAllConnections();
+    stopMetrics();
+    const durationMs = Math.round(performance.now() - started);
+    return { clients, terminated, unsavedRooms, durationMs };
+  };
+  const drain = (budgetMs = drainBudgetMs): Promise<DrainResult> => {
+    drainPromise ??= runDrain(budgetMs);
     return drainPromise;
   };
 

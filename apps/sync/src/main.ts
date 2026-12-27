@@ -32,7 +32,7 @@ const stop = async (signal: NodeJS.Signals) => {
   if (server.isDraining()) return;
   log.info("draining", { signal, budgetMs: config.drainBudgetMs });
   const result = await server.drain(config.drainBudgetMs);
-  log.info("drained", { ...result });
+  log[result.unsavedRooms > 0 ? "warn" : "info"]("drained", { ...result });
   process.exit(0);
 };
 process.on("SIGTERM", (signal) => void stop(signal));
