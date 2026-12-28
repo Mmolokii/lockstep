@@ -13,7 +13,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 | M2 · Local-first editor | ✅ Done ([#29](https://github.com/Mmolokii/lockstep/issues/29): exit test) |
 | M3 · Sync server v1 | ✅ Done ([#170](https://github.com/Mmolokii/lockstep/issues/170): exit test) |
 | M3.5 · First deploy | ⚪ Not started |
-| M4 · Persistence | 🟡 In progress |
+| M4 · Persistence | ✅ Done ([#184](https://github.com/Mmolokii/lockstep/issues/184): exit test) |
 | M5 · Access control | ⚪ Not started |
 | M6a · Collaboration core | ⚪ Not started |
 | M6b · Collaboration complete | ⚪ Not started |
@@ -96,7 +96,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 
 **Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M4, persistence (RFC 0002)
 
-## M4 status (in progress)
+## M4 status (done)
 
 **Done**
 - **#58**: [RFC 0002](docs/rfcs/0002-persistence.md), persistence, accepted. It found that once acks wait for Postgres, an older batch's ack could make the client show "synced" for a delete that isn't stored; the RFC adds a server rule to prevent it
@@ -111,7 +111,11 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 - **#67**: metrics for saving and loading: how long writes, loads and compactions take, how much is unsaved, updates read per load, failed writes, documents that couldn't be opened and why, and documents taken over by another server. Checked by scraping a real server with the local Prometheus. Dashboards and alerts come in M7
 - **#68**: [ADR 0008](docs/adr/0008-update-log-persistence-with-snapshots.md) (update log and snapshots) revised to match what was built, and accepted. New [ADR 0018](docs/adr/0018-check-a-writer-epoch-on-every-write.md): every write checks that this server is still the document's writer
 
-**Left before M4 is done:** its exit test. Documents must survive a restart of everything, Postgres and the sync server together, with no browser left to refill them
+- **#184**: the exit test, in `packages/sync-client`. Every client leaves, Postgres and the sync server both go, and new ones start with only the database's volume. After a planned stop, everything the server had received is there. After both are killed, everything shown as "synced" is there. A compacted document comes back exactly, and the documents can still be edited. Also checked once with the real web app in Chromium on 2026-12-28 (Apple M4, the production sync image in Docker Compose, stopped and then killed): a new browser with no local copy showed the same text both times. Killing a container doesn't test a power cut, where the disk itself could lose writes
+
+**Exit criterion met:** "Documents survive a full restart; the crash-before-flush test passes; Postgres-down behaviour tested".
+
+**Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M5, auth, projects and permissions
 
 ## Known issues
 

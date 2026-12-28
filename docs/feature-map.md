@@ -55,6 +55,7 @@ Every v1 feature: how a user reaches it, how to drive it without a browser, its 
 
 | Feature | How it's reached | Drive it | Status | Known traps |
 |---|---|---|---|---|
+| Documents survive a restart | Not user-facing | Exit test (#184) and crash tests (#66) in `packages/sync-client`; outage test (#65) in `apps/sync` | ✅ M4 | Close every tab first: an open tab, or a browser's own copy (IndexedDB), would refill the document and hide a loss. |
 | Environment check | — | `verify doctor` | ✅ | Port checks fail if a dev server is already running. That's correct, not flaky. |
 | Deployed environment works | After each deploy | `verify smoke` *(pending #52)* | ⚪ M3.5 | Deploys fail while smoke is pending; that's the gate working. |
 | Zero-downtime deploys | Merge to `main` | Drill in #53; drain tested in `apps/sync` (SIGTERM against a real process) | 🟡 M3: drain built (#38); deploy drill M3.5 | Drain closes with 1012 and clients reconnect with jitter. A 1006 during a deploy means the drain didn't run. |
