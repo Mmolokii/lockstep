@@ -11,6 +11,8 @@ import {
   docSnapshots,
   docUpdates,
   documents,
+  projectMembers,
+  projects,
   rateLimits,
   sessions,
   users,
@@ -72,6 +74,15 @@ it("deletes a person's sessions and GitHub link with them", () => {
     expect(foreignKeys).toHaveLength(1);
     expect(foreignKeys[0]?.onDelete).toBe("cascade");
     expect(foreignKeys[0]?.reference().foreignTable).toBe(users);
+  }
+});
+
+it("deletes a project's documents and memberships with it", () => {
+  for (const table of [documents, projectMembers]) {
+    const toProject = getTableConfig(table).foreignKeys.filter(
+      (key) => key.reference().foreignTable === projects,
+    );
+    expect(toProject.map((key) => key.onDelete)).toEqual(["cascade"]);
   }
 });
 

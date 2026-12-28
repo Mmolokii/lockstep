@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { sign } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -202,6 +203,72 @@ describe("sync server walking skeleton", () => {
     viewer.doc.getText("content").insert(0, "nope ");
     expect(await viewer.closed).toEqual({ code: 4403, reason: "viewer sent an update" });
     expect(server?.rooms.get(DOC).doc.getText("content").toString()).toBe("read me");
+  });
+
+  describe("a socket without a good token (#73)", () => {
+    const other = "1c5a5b9f-7a74-4e1d-8b3f-2a3e4d5c6b7a";
+    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const [head, claims, signature] = tokenFor(keys, DOC).split(".") as [string, string, string];
+    /** Properly signed, so only what it says is wrong. */
+    const signed = (header: object, payload = claims) => {
+      const body = `${part({ alg: "EdDSA", typ: "JWT", kid: keys.kid, ...header })}.${payload}`;
+      return `${body}.${sign(null, Buffer.from(body), keys.privateKey).toString("base64url")}`;
+    };
+    const now = Math.floor(Date.now() / 1000);
+
+    it.each<[string, string, number, string]>([
+      ["expired", tokenFor(keys, DOC, "editor", { exp: now - 31 }), 4401, "token expired"],
+      ["for another room", tokenFor(keys, other), 4403, "token is for another room"],
+      ["signed by someone else", tokenFor(generateKeyPair(), DOC), 4401, "token bad-signature"],
+      [
+        "changed after signing",
+        `${head}.${part({ ...JSON.parse(Buffer.from(claims, "base64url").toString()), sub: "x" })}.${signature}`,
+        4401,
+        "token bad-signature",
+      ],
+      [
+        "unsigned",
+        `${part({ alg: "none", typ: "JWT", kid: keys.kid })}.${claims}.AA`,
+        4401,
+        "token unsupported-algorithm",
+      ],
+      ["another kind", signed({ typ: "lockstep-ended+jwt" }), 4401, "token wrong-type"],
+      ["from an unknown key", signed({ kid: "gone" }), 4401, "token unknown-key"],
+      [
+        "without a grant",
+        tokenFor(keys, DOC, "editor", { grant: "" }),
+        4401,
+        "token invalid-claims",
+      ],
+    ])("is refused when the token is %s", async (_, token, code, reason) => {
+      const { port } = await start();
+      const owner = join(port);
+      owner.doc.getText("content").insert(0, "private");
+      await owner.waitUntilSynced();
+
+      const intruder = connectClient({ port, docId: DOC, token });
+      clients.push(intruder);
+      expect(await intruder.closed).toEqual({ code, reason });
+      // Nothing about the document came back.
+      expect(intruder.received).toEqual([]);
+    });
+
+    it("is closed when the token never comes, or something else comes first", async () => {
+      const { port } = await start({ authTimeoutMs: 100 });
+      const silent = connectClient({ port, docId: DOC, token: "", manual: true });
+      const pushy = connectClient({ port, docId: DOC, token: "", manual: true });
+      clients.push(silent, pushy);
+      await pushy.opened;
+      const doc = new Y.Doc();
+      doc.getText("content").insert(0, "sneaked in");
+      pushy.send({ type: "sync-update", update: Y.encodeStateAsUpdate(doc) });
+      expect(await pushy.closed).toEqual({ code: 4401, reason: "message before auth" });
+      expect(await silent.closed).toEqual({ code: 4401, reason: "auth timeout" });
+
+      const later = join(port);
+      await later.handshake;
+      expect(text(later)).toBe("");
+    });
   });
 
   it("peers see presence join and leave, and a late joiner sees who's there (#34)", async () => {

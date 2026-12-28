@@ -992,6 +992,24 @@ describe("with storage (RFC 0002)", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
 
+    it("closes with 4404 when there's no such document, and keeps nothing", async () => {
+      release();
+      store.missing = true;
+      const c = joining();
+      await settle();
+      expect(c.peer.closedWith).toEqual({
+        code: CloseCode.RoomNotFound,
+        reason: "no such document",
+      });
+      expect(rooms.count).toBe(0);
+      expect(logged).toEqual([{ msg: "room.unknown", fields: { docId: DOC } }]);
+      // Nothing is remembered: once it exists, it opens.
+      store.missing = false;
+      const again = joining();
+      await settle();
+      expect(again.connection.isOpen).toBe(true);
+    });
+
     it("refuses a damaged document and logs an error, without opening an empty one", async () => {
       release();
       store.committed.push(new Uint8Array([9, 9, 9]));

@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { migrateDatabase } from "@lockstep/db";
-import { createTestDatabase } from "@lockstep/db/testing";
+import { addTestDocument, asRole, createTestDatabase } from "@lockstep/db/testing";
 import { decode, type Message } from "@lockstep/protocol";
 import { generateKeyPair, type KeyPair, tokenFor } from "@lockstep/sync/testing";
 import {
@@ -25,6 +26,8 @@ type Ctx = Pick<ScenarioContext, "config" | "teardown" | "random">;
 export interface ServerProcess {
   readonly port: number;
   readonly keys: KeyPair;
+  /** Creates an empty document, as `web` would, and returns its ID. */
+  newDocument(): Promise<string>;
   /** False once the process has exited, for any reason. */
   running(): boolean;
 }
@@ -40,10 +43,11 @@ async function freshDatabase(ctx: Ctx, baseUrl: string): Promise<string> {
 export async function startServer(ctx: Ctx): Promise<ServerProcess> {
   const keys = generateKeyPair("verify");
   const { databaseUrl } = ctx.config;
+  const database = databaseUrl === undefined ? undefined : await freshDatabase(ctx, databaseUrl);
   const storage =
-    databaseUrl === undefined
+    database === undefined
       ? { SYNC_STORAGE: "memory" }
-      : { DATABASE_URL: await freshDatabase(ctx, databaseUrl) };
+      : { DATABASE_URL: asRole(database, "lockstep_sync") };
   const child = ctx.teardown.add(
     "sync server",
     spawn(process.execPath, ["apps/sync/src/main.ts"], {
@@ -82,7 +86,18 @@ export async function startServer(ctx: Ctx): Promise<ServerProcess> {
     }),
     "the server to listen",
   );
-  return { port, keys, running: () => child.exitCode === null && child.signalCode === null };
+  const newDocument = async () => {
+    const docId = randomUUID();
+    // Without storage, a document exists as soon as someone opens it.
+    if (database !== undefined) await addTestDocument(database, docId);
+    return docId;
+  };
+  return {
+    port,
+    keys,
+    newDocument,
+    running: () => child.exitCode === null && child.signalCode === null,
+  };
 }
 
 /** One decoded frame, as it crossed the socket. */

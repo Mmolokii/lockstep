@@ -90,7 +90,7 @@ See [docs/adr/](docs/adr/).
 - [0003 Use Yjs as the CRDT](docs/adr/0003-use-yjs-as-the-crdt.md)
 - [0004 Use CodeMirror 6 as the editor](docs/adr/0004-codemirror-6-over-monaco.md)
 - [0005 One Y.Doc per file, plus a tree doc](docs/adr/0005-one-ydoc-per-file-plus-tree-doc.md)
-- [0006 Room tokens in the first socket message](docs/adr/0006-room-token-auth-for-sockets.md) _(Proposed)_
+- [0006 Room tokens in the first socket message](docs/adr/0006-room-token-auth-for-sockets.md)
 - [0007 Redis pub/sub fan-out with a single writer](docs/adr/0007-redis-pubsub-fan-out-with-single-writer.md) _(Proposed)_
 - [0008 Update log with snapshots](docs/adr/0008-update-log-persistence-with-snapshots.md)
 - [0010 Hosting: Fly.io in Johannesburg, Vercel, Neon in Frankfurt](docs/adr/0010-hosting-fly-johannesburg.md)

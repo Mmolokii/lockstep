@@ -1,7 +1,7 @@
 import type { SyncState } from "@lockstep/sync-client";
 
 /**
- * Fetches a room token from the web app (#46). Called by the sync client on
+ * Fetches a room token from the web app (#72). Called by the sync client on
  * every connection attempt, so each socket gets a fresh 5-minute token. The
  * token comes back in the body and is sent in the socket's first message:
  * never in a URL.
@@ -10,10 +10,10 @@ export async function fetchRoomToken(
   docId: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
-  const res = await fetchImpl("/api/room-token", {
+  const res = await fetchImpl(`/api/rooms/${docId}/token`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ doc: docId }),
+    body: "{}",
     cache: "no-store",
   });
   if (!res.ok) throw new Error(`room token request failed: ${res.status}`);

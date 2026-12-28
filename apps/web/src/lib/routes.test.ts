@@ -7,15 +7,16 @@ const API = join(import.meta.dirname, "..", "app");
 /** Routes that do their own checks, and why. */
 const EXCEPTIONS: Record<string, string> = {
   "api/auth/[...path]/route.ts": "better-auth checks the origin and limits requests",
-  "api/room-token/route.ts": "anonymous and off by default; #149 removes it",
 };
 
 const files = globSync("**/route.{ts,tsx,js}", { cwd: API }).sort();
 
-/** The methods a route file exports that aren't made by `change` or `changeProject`. */
+/** The methods a route file exports that aren't made by `change` and its two relatives. */
 function unchecked(source: string): string[] {
   const reads = new Set(["GET", "HEAD", "OPTIONS"]);
-  return [...source.matchAll(/\bexport\b[^;=(]*?\b([A-Z]{3,7})\b(\s*=\s*change(Project)?\()?/g)]
+  return [
+    ...source.matchAll(/\bexport\b[^;=(]*?\b([A-Z]{3,7})\b(\s*=\s*change(Project|Document)?\()?/g),
+  ]
     .filter(([, method, made]) => !reads.has(method ?? "") && made === undefined)
     .map(([, method]) => method ?? "");
 }
@@ -35,6 +36,7 @@ it("makes every route that changes something with `change`", () => {
 it("notices the ways to get around it", () => {
   expect(unchecked("export const POST = change(\n")).toEqual([]);
   expect(unchecked("export const PATCH = changeProject(\n")).toEqual([]);
+  expect(unchecked("export const POST = changeDocument(\n")).toEqual([]);
   expect(unchecked("export function GET() {}")).toEqual([]);
   expect(unchecked("export async function POST() {}")).toEqual(["POST"]);
   expect(unchecked("export const DELETE = async () => {}")).toEqual(["DELETE"]);

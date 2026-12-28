@@ -19,6 +19,7 @@ import {
   rejectReason,
 } from "./metrics.ts";
 import { TokenBucket } from "./rate-limit.ts";
+import { UnknownDocumentError } from "./restore.ts";
 import type { Room, RoomRegistry } from "./room.ts";
 import type { TokenRole, TokenVerifier } from "./tokens.ts";
 
@@ -257,6 +258,7 @@ export class Connection {
       userId: verified.claims.sub,
       tokenId: verified.claims.jti,
       role: verified.claims.role,
+      grantId: verified.claims.grant,
       traceId: traceId === "" ? undefined : traceId,
     });
     this.leave();
@@ -265,7 +267,10 @@ export class Connection {
     else this.enter(room, verified.claims.role);
   }
 
-  /** Enters the room once it's loaded. If that fails or takes too long, the client retries later. */
+  /**
+   * Enters the room once it's loaded. If that fails or takes too long, the
+   * client retries later, unless there's no such document.
+   */
   private waitFor(room: Promise<Room>, role: TokenRole): void {
     const timer = setTimeout(
       () => this.close(CloseCode.TryAgainLater, "document load timed out", "room-unavailable"),
@@ -278,9 +283,12 @@ export class Connection {
         clearTimeout(timer);
         this.enter(loaded, role);
       },
-      () => {
+      (error) => {
         // The registry has logged why.
-        if (this.state.kind === "loading") {
+        if (this.state.kind !== "loading") return;
+        if (error instanceof UnknownDocumentError) {
+          this.close(CloseCode.RoomNotFound, "no such document");
+        } else {
           this.close(CloseCode.TryAgainLater, "document unavailable", "room-unavailable");
         }
       },

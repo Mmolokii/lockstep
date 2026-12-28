@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
+import { createRoom } from "../support/room.ts";
+import { signIn } from "../support/sign-in.ts";
 
 /**
  * Route budgets (ADR 0009): the gzip size of every script a page downloads
@@ -39,12 +41,19 @@ for (const route of routes) {
     browserName,
   }) => {
     test.skip(browserName !== "chromium", "sizes don't depend on the browser");
+    let { path } = route;
+    if (path.includes("?doc=")) {
+      // A shared document of one's own. The page measured is a fresh one.
+      await signIn(page);
+      path = `/scratch?doc=${await createRoom(page)}`;
+      await page.goto("about:blank");
+    }
     const scripts = new Set<string>();
     page.on("response", (res) => {
       const match = new URL(res.url()).pathname.match(/^\/_next\/static\/chunks\/(.+\.js)$/);
       if (match?.[1]) scripts.add(decodeURIComponent(match[1]));
     });
-    await page.goto(route.path);
+    await page.goto(path);
     await page.locator(route.ready).first().waitFor();
     await page.waitForLoadState("networkidle");
 

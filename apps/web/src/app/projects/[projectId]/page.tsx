@@ -1,11 +1,12 @@
+import { listFiles } from "@lockstep/db/documents";
 import { findProject, listMembers } from "@lockstep/db/projects";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { withoutValues } from "../../../lib/log.ts";
 import { can } from "../../../lib/roles.ts";
-import { isDocId as isUuid } from "../../../lib/room-token.ts";
 import { getServer } from "../../../lib/server.ts";
+import { isUuid } from "../../../lib/uuid.ts";
 import { ProjectNameForm } from "../../project-name-form.tsx";
 
 export const metadata: Metadata = { title: "Project · Lockstep" };
@@ -21,9 +22,14 @@ export default async function ProjectPage({ params }: Props) {
   // The same for every ID, so it doesn't say which ones exist.
   if (server === undefined || user === undefined) redirect("/");
   if (!isUuid(projectId)) notFound();
-  const { project, members } = await withoutValues("reading a project", async () => {
+  const { project, members, files } = await withoutValues("reading a project", async () => {
     const project = await findProject(server.db, { projectId, userId: user.id });
-    return { project, members: project ? await listMembers(server.db, projectId) : [] };
+    if (project === undefined) return { project, members: [], files: [] };
+    const [members, files] = await Promise.all([
+      listMembers(server.db, projectId),
+      listFiles(server.db, projectId),
+    ]);
+    return { project, members, files };
   });
   if (project === undefined) notFound();
   return (
@@ -33,9 +39,25 @@ export default async function ProjectPage({ params }: Props) {
       </a>
       <h1 className="text-3xl font-semibold tracking-tight break-words">{project.name}</h1>
       <p className="text-neutral-600 dark:text-neutral-400">
-        Your role: {project.role}. Files arrive in a later milestone.
+        Your role: {project.role}. File names arrive in a later milestone.
       </p>
       {can(project.role, "project.rename") && <ProjectNameForm project={project} />}
+      {files.length > 0 && server.rooms !== undefined && (
+        <section aria-labelledby="documents" className="flex flex-col gap-2">
+          <h2 id="documents" className="text-xl font-semibold">
+            Documents
+          </h2>
+          <ul className="flex flex-col gap-1">
+            {files.map((id, i) => (
+              <li key={id}>
+                <a href={`/scratch?doc=${id}`} className="underline">
+                  Document {i + 1}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section aria-labelledby="members" className="flex flex-col gap-2">
         <h2 id="members" className="text-xl font-semibold">
           Members

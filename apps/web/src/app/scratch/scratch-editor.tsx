@@ -2,12 +2,11 @@
 
 import type { Editor, Theme } from "@lockstep/editor";
 import type { SyncClient } from "@lockstep/sync-client";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { noteUnsaved, onSignedOut, roomCopyName } from "../../lib/local-copies.ts";
 import { openLocalDoc } from "../../lib/local-doc.ts";
 import { fetchRoomToken, statusLabel } from "../../lib/room.ts";
-import { uuidV4 } from "../../lib/uuid.ts";
+import { ShareButton } from "./share-button.tsx";
 
 const DOC_NAME = "scratch";
 const FILENAME = "scratch.ts";
@@ -18,13 +17,18 @@ export interface Room {
   syncUrl: string;
 }
 
-export function ScratchEditor({ room }: { room?: Room | undefined }) {
+interface Props {
+  room?: Room | undefined;
+  /** Offers to start a shared document. */
+  canShare: boolean;
+}
+
+export function ScratchEditor({ room, canShare }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<Editor | null>(null);
   const [theme, setTheme] = useState<Theme>("light");
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState<string | undefined>(room ? "Connecting" : undefined);
-  const router = useRouter();
 
   useEffect(() => {
     const parent = host.current;
@@ -111,15 +115,7 @@ export function ScratchEditor({ room }: { room?: Room | undefined }) {
             {status}
           </output>
         )}
-        {room === undefined && (
-          <button
-            type="button"
-            onClick={() => router.push(`/scratch?doc=${uuidV4()}`)}
-            className="rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-          >
-            New shared document
-          </button>
-        )}
+        {room === undefined && canShare && <ShareButton />}
         <button
           type="button"
           onClick={toggleTheme}

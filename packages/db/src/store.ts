@@ -31,11 +31,12 @@ export interface SavedDocument {
 
 export interface DocumentStore {
   /**
-   * Makes the caller the document's only writer, then reads it. The document
-   * is created on first use. Any server holding an older epoch can no longer
-   * write. Doesn't check that every update is there: that's the caller's job.
+   * Makes the caller the document's only writer, then reads it. Undefined if
+   * there's no such document: only `web` creates them, so a deleted one can't
+   * come back. Any server holding an older epoch can no longer write. Doesn't
+   * check that every update is there: that's the caller's job.
    */
-  load(docId: string): Promise<SavedDocument>;
+  load(docId: string): Promise<SavedDocument | undefined>;
   /** Appends one update, if `epoch` is still the current one. */
   append(docId: string, epoch: number, update: Uint8Array): Promise<AppendResult>;
   /**
@@ -66,8 +67,7 @@ export interface PostgresStoreOptions {
 }
 
 const CLAIM = `
-  INSERT INTO documents (id, writer_epoch) VALUES ($1, 1)
-  ON CONFLICT (id) DO UPDATE SET writer_epoch = documents.writer_epoch + 1
+  UPDATE documents SET writer_epoch = writer_epoch + 1 WHERE id = $1
   RETURNING writer_epoch, last_seq`;
 
 // Separate from the claim, and after it. The previous writer may commit one last
@@ -146,7 +146,7 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
     async load(docId) {
       const { rows } = await pool.query<{ writer_epoch: string; last_seq: string }>(CLAIM, [docId]);
       const row = rows[0];
-      if (row === undefined) throw new Error("claim returned no row");
+      if (row === undefined) return undefined;
       // bigint columns arrive as strings; both count far below 2^53.
       const read = await pool.query<{ is_snapshot: boolean; seq: string; bytes: Buffer }>(READ, [
         docId,

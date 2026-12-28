@@ -31,11 +31,11 @@ docker compose -f infra/docker-compose.yml down --volumes
 | http://localhost:3001 | Grafana | admin / admin (local only) |
 | http://localhost:9090 | Prometheus | — |
 
-## Edit together through the sync server · _local and LAN only until M5 (#46, #149)_
+## Edit together through the sync server
 
-Shared rooms at `/scratch?doc=<uuid>` sync through the sync server. Until sign-in lands (M5), the web app hands an editor token to anyone who asks, so this is for local and LAN testing only.
+Shared documents belong to a project, so this needs signing in: do [Sign in with GitHub locally](#sign-in-with-github-locally) first. They're off until `SYNC_PUBLIC_URL` is set.
 
-**One machine**: write a local key pair to `.env`, then add these two lines to `.env`: `LOCKSTEP_ANONYMOUS_TOKENS=1` and `SYNC_PUBLIC_URL=ws://127.0.0.1:4444`. The sync server saves to Postgres, so start that and create the tables too.
+Write a local key pair to `.env`, and add `SYNC_PUBLIC_URL=ws://127.0.0.1:4444` to it:
 
 ```bash
 pnpm keys:dev
@@ -57,13 +57,13 @@ pnpm --filter @lockstep/sync dev
 pnpm --filter @lockstep/web build && pnpm --filter @lockstep/web start
 ```
 
-Open http://127.0.0.1:3000/scratch, press **New shared document**, and open that URL in another browser or a private window. The header reads **Synced** once the server has acknowledged every local edit.
+Open http://127.0.0.1:3000, sign in, go to `/scratch` and press **New shared document**. It makes a project with one document. Open the same address in another browser where you're signed in with the same account; inviting other people is #76. The header reads **Synced** once the server has acknowledged every local edit.
 
-**Two machines on one network**: run both servers on one machine (the host), and find its address with `ipconfig getifaddr en0` (macOS) or `hostname -I` (Linux). In `.env`, set `SYNC_HOST=0.0.0.0` and `SYNC_PUBLIC_URL=ws://<host-ip>:4444`, then rebuild the web app (the CSP's `connect-src` is fixed at build time) and start both servers as above. On each machine, open `http://<host-ip>:3000/scratch?doc=<uuid>` using the same link. Your firewall must allow incoming connections on ports 3000 and 4444.
-
-- Over plain http on a LAN address the page isn't a secure context. Editing, IndexedDB and sync all work there. Chromium logs that it ignored `Cross-Origin-Opener-Policy`, which it only applies over HTTPS or on localhost; that's expected.
-- **Room not found** or **Sync error** in the header usually means the two servers have different keys: rerun `pnpm keys:dev --force` and restart both.
-- If the page says shared rooms are off, `LOCKSTEP_ANONYMOUS_TOKENS=1` isn't set for the web server.
+- **After changing `SYNC_PUBLIC_URL`, rebuild the web app.** The addresses a page may connect to (the CSP's `connect-src`) are fixed at build time.
+- **The header never gets past "Reconnecting":** usually the two servers have different keys, and the sync server logs `connection.auth_failed` with `bad-signature` or `unknown-key`. Run `pnpm keys:dev --force` and restart both.
+- **"Room not found":** the document was deleted, or the two servers use different databases.
+- **A document from before projects** (a `/scratch?doc=` link made before M5) answers 404. Its rows are still in the database, but nobody can be given access to it.
+- **Two machines:** opening `http://<host-ip>:3000` no longer works, because signing in needs HTTPS except on `127.0.0.1`. An SSH tunnel for ports 3000 and 4444 should do (`ssh -L 3000:127.0.0.1:3000 -L 4444:127.0.0.1:4444 <host>`), so that each machine uses `127.0.0.1`. Not tried yet.
 
 ## Sign in with GitHub locally
 
@@ -193,8 +193,8 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 |---|---|---|
 | `listening` | info | `port` |
 | `connection.open` | info | — |
-| `connection.authenticated` | info | `userId`, `tokenId` (the token's `jti`), `role`, `traceId` if the client sent one |
-| `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-room`, … |
+| `connection.authenticated` | info | `userId`, `tokenId` (the token's `jti`), `role`, `grantId`, `traceId` if the client sent one |
+| `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-type`, `wrong-room`, … |
 | `connection.close` | info, or warn when the server closed it for anything but a drain | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
 | `connection.rejected` | info | `code` (4404: not a room path) |
 | `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
@@ -261,7 +261,7 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_flush_failures_total` | counter | — | Failed writes. Each is retried, so this rises for as long as Postgres is failing |
 | `lockstep_sync_load_duration_seconds` | histogram | — | Time to read a document and rebuild it, successful loads only |
 | `lockstep_sync_load_rows` | histogram | — | Updates read on top of the snapshot. Compaction starts at 1,000, so more than that means it's falling behind: look for `room.compaction_failed` |
-| `lockstep_sync_load_failures_total` | counter | `reason` | Failed attempts to open a document. `missing` or `unreadable`: see [A document is damaged](#a-document-is-damaged--implemented-61). `unavailable`: Postgres didn't answer. Everyone waiting for the same load counts once here, and once each in `rejects_total{reason="room-unavailable"}` |
+| `lockstep_sync_load_failures_total` | counter | `reason` | Failed attempts to open a document. `missing` or `unreadable`: see [A document is damaged](#a-document-is-damaged--implemented-61). `unavailable`: Postgres didn't answer. Everyone waiting for the same load counts once here, and once each in `rejects_total{reason="room-unavailable"}`. `unknown`: there's no such document, usually because it was deleted. Clients get 4404 and stop |
 | `lockstep_sync_compaction_duration_seconds` | histogram | — | Time to replace a document's updates with a snapshot, successful compactions only |
 | `lockstep_sync_writers_lost_total` | counter | `reason` | Rooms closed because this server may no longer save them. `superseded`: another server opened the document, expected only during a deploy while there's one server. `deleted`: the document was deleted while open |
 | `lockstep_sync_draining` | gauge | — | 1 while draining |
@@ -281,15 +281,38 @@ Useful queries:
 - Connection success: `rate(lockstep_sync_connections_authenticated_total[5m]) / rate(lockstep_sync_connections_opened_total[5m])`
 - Rejects: `sum by (reason) (increase(lockstep_sync_rejects_total[5m])) > 0`
 - Write latency, p95: `histogram_quantile(0.95, sum by (le) (rate(lockstep_sync_flush_duration_seconds_bucket[5m])))`. The same works for `load_duration_seconds` and `compaction_duration_seconds`. It's an estimate within a bucket, and nothing above 10 s can be told apart
-- Damaged documents: `sum by (reason) (increase(lockstep_sync_load_failures_total{reason!="unavailable"}[5m])) > 0`
+- Damaged documents: `sum by (reason) (increase(lockstep_sync_load_failures_total{reason=~"missing|unreadable"}[5m])) > 0`
 
 ## Restore the database · _not operational yet (M8)_
 
 Neon point-in-time restore, tested once and timed (RTO target: under 1 hour). Record the actual RPO of the chosen plan here.
 
-## Rotate room-token signing keys · _not operational yet (M5: #72)_
+## Rotate room-token signing keys · _implemented (#72)_
 
-Add the new key with a new `kid` to the sync servers' accepted public keys, then switch `web` to sign with it. Remove the old key after the 5-minute token lifetime has passed.
+`web` signs with one private key. Sync servers accept every public key in `ROOM_TOKEN_PUBLIC_KEYS`, looked up by key ID (`kid`), so the two never have to change at the same moment. Not done on a real deployment yet; `tokens.test.ts` checks that both keys work while they overlap.
+
+1. **Make a key pair** with a new key ID, on a machine you trust. Don't reuse an ID.
+2. **Add the new public key to `sync`**, next to the old one: `ROOM_TOKEN_PUBLIC_KEYS='{"<old id>": "<old PEM>", "<new id>": "<new PEM>"}'`. Restart it. Clients get 1012 and reconnect.
+3. **Switch `web`:** set `ROOM_TOKEN_KID` and `ROOM_TOKEN_PRIVATE_KEY` together, and redeploy.
+4. **Wait 6 minutes.** Tokens last 5 minutes, and the server allows 30 s for clocks that differ.
+5. **Remove the old public key** from `sync` and restart it.
+
+If `connection.auth_failed` appears with `unknown-key` after step 3, `sync` doesn't have the new key: put `web` back on the old one, and repeat step 2.
+
+**If the private key has leaked,** anyone who has it can open any document whose ID they know. Remove the old public key from `sync` **first** and restart it, which closes every socket. Then do steps 1 to 3. Nobody can connect in between, and edits wait in the browser.
+
+## Database roles
+
+Migrations create two roles, and grant each what [RFC 0003](rfcs/0003-auth-and-access.md#database-roles) lists. Neither can log in. For a deployment, make a login for each service, and use those in its `DATABASE_URL`:
+
+```sql
+CREATE ROLE web_login LOGIN PASSWORD '…' IN ROLE lockstep_web;
+CREATE ROLE sync_login LOGIN PASSWORD '…' IN ROLE lockstep_sync;
+```
+
+- The owner of the tables runs migrations, and nothing else uses it.
+- Locally both services connect as the owner, which is simpler. The tests use the limited roles.
+- **`permission denied for table …`** after adding a table: its migration needs a `GRANT`. `roles.integration.test.ts` lists what each role may do, and fails until the new table is in it.
 
 ## Alerts · _none yet (M7)_
 

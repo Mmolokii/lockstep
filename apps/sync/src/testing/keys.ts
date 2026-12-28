@@ -27,6 +27,7 @@ export function tokenFor(
     sub: "user-1",
     doc,
     role,
+    grant: randomUUID(),
     exp: Math.floor(Date.now() / 1000) + 300,
     jti: randomUUID(),
     ...overrides,

@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { asRole, testDatabaseUrl } from "@lockstep/db/testing";
 import { defineConfig, devices } from "@playwright/test";
 
 const port = Number(process.env.WEB_PORT ?? 3000);
@@ -34,7 +35,9 @@ export default defineConfig({
       env: {
         SYNC_PORT: String(syncPort),
         SYNC_METRICS_PORT: "0",
-        SYNC_STORAGE: "memory",
+        // support/web.ts creates the database; the server connects when a document is opened.
+        DATABASE_URL: asRole(testDatabaseUrl("lockstep_e2e"), "lockstep_sync"),
+        SYNC_FLUSH_INTERVAL_MS: "50",
         ROOM_TOKEN_PUBLIC_KEYS: JSON.stringify({
           [kid]: publicKey.export({ type: "spki", format: "pem" }).toString(),
         }),
@@ -50,7 +53,6 @@ export default defineConfig({
       timeout: 180_000,
       env: {
         WEB_PORT: String(port),
-        LOCKSTEP_ANONYMOUS_TOKENS: "1",
         ROOM_TOKEN_KID: kid,
         ROOM_TOKEN_PRIVATE_KEY: privateKey
           .export({ type: "pkcs8", format: "der" })

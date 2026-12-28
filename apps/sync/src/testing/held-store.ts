@@ -29,7 +29,11 @@ export class HeldStore implements DocumentStore {
   /** Loads wait for this, if it's set. */
   loadGate: Promise<void> | undefined;
 
-  async load(): Promise<SavedDocument> {
+  /** No document at all: loading finds nothing. */
+  missing = false;
+
+  async load(): Promise<SavedDocument | undefined> {
+    if (this.missing) return undefined;
     this.epoch += 1;
     const { epoch, snapshot } = this;
     await this.loadGate;

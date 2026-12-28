@@ -1,23 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Page, test } from "@playwright/test";
+import { type Browser, expect, test } from "@playwright/test";
+import { createRoom, openRoom, status } from "../support/room.ts";
 import { editor, openScratch, typeAndPersist } from "../support/scratch.ts";
+import { signIn, signInButton } from "../support/sign-in.ts";
 
 // Two browser contexts are two separate profiles: no shared IndexedDB, no
 // BroadcastChannel. Whatever reaches the other side went through the sync server.
+// Here one person uses both, because nobody can be invited yet (#76).
+// apps/web/src/lib/rooms.integration.test.ts has two people, in every role.
 
-async function openRoom(page: Page, docId: string) {
-  await page.goto(`/scratch?doc=${docId}`);
-  await expect(editor(page)).toBeVisible();
-  await expect(status(page)).toHaveText("Synced");
+async function twoBrowsers(browser: Browser) {
+  const [a, b] = [
+    await (await browser.newContext()).newPage(),
+    await (await browser.newContext()).newPage(),
+  ];
+  await signIn(b, await signIn(a));
+  return { a, b, docId: await createRoom(a) };
 }
 
-const status = (page: Page) => page.getByRole("status");
-
 test("two browsers edit one document through the sync server", async ({ browser }) => {
-  const docId = randomUUID();
-  const a = await (await browser.newContext()).newPage();
-  const b = await (await browser.newContext()).newPage();
-  await openRoom(a, docId);
+  const { a, b, docId } = await twoBrowsers(browser);
   await openRoom(b, docId);
 
   await editor(a).click();
@@ -40,24 +42,59 @@ test("two browsers edit one document through the sync server", async ({ browser 
 });
 
 test("a browser that joins later gets the document from the server", async ({ browser }) => {
-  const docId = randomUUID();
-  const a = await (await browser.newContext()).newPage();
-  await openRoom(a, docId);
+  const { a, b, docId } = await twoBrowsers(browser);
   await editor(a).click();
   await a.keyboard.type("written before B arrived");
   await expect(status(a)).toHaveText("Synced");
 
-  const b = await (await browser.newContext()).newPage();
   await openRoom(b, docId);
   await expect(editor(b)).toContainText("written before B arrived");
 });
 
-test("New shared document opens a fresh room", async ({ page }) => {
-  await page.goto("/scratch");
-  await page.getByRole("button", { name: "New shared document" }).click();
-  await expect(page).toHaveURL(/\/scratch\?doc=[0-9a-f-]{36}$/);
+test("New shared document makes a project, and the document can be found there", async ({
+  page,
+}) => {
+  await signIn(page);
+  const docId = await createRoom(page);
   await expect(status(page)).toHaveText("Synced");
   await expect(page.getByRole("button", { name: "New shared document" })).toHaveCount(0);
+
+  await page.goto("/");
+  await page.getByRole("link", { name: "Shared document" }).click();
+  await page.getByRole("link", { name: "Document 1" }).click();
+  await expect(page).toHaveURL(new RegExp(`doc=${docId}$`));
+  await expect(status(page)).toHaveText("Synced");
+});
+
+test("sharing needs a sign-in, and /scratch alone doesn't", async ({ page }) => {
+  await openScratch(page);
+  await expect(page.getByRole("button", { name: "New shared document" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Sign in to share a document" }).click();
+  await expect(signInButton(page)).toBeVisible();
+});
+
+test("a document's link opens nothing for anyone who isn't in its project", async ({
+  page,
+  browser,
+}) => {
+  await signIn(page);
+  const docId = await createRoom(page);
+  const other = await (await browser.newContext()).newPage();
+  await other.goto(`/scratch?doc=${docId}`);
+  await expect(signInButton(other)).toBeVisible();
+  await signIn(other);
+  for (const id of [docId, randomUUID()]) {
+    expect((await other.goto(`/scratch?doc=${id}`))?.status()).toBe(404);
+    const answer = await other.evaluate(async (id) => {
+      const response = await fetch(`/api/rooms/${id}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      return `${response.status} ${await response.text()}`;
+    }, id);
+    expect(answer).toBe('404 {"error":"not found"}');
+  }
 });
 
 test("a malformed doc ID is a 404, not a room", async ({ page }) => {
@@ -66,10 +103,12 @@ test("a malformed doc ID is a 404, not a room", async ({ page }) => {
 });
 
 test("a room never picks up the browser's private /scratch text", async ({ page }) => {
+  await signIn(page);
   await openScratch(page);
   // Stored in IndexedDB before leaving, so a shared store would surely show it.
   await typeAndPersist(page, "private scratch text");
 
-  await openRoom(page, randomUUID());
+  await createRoom(page);
+  await expect(status(page)).toHaveText("Synced");
   await expect(editor(page)).not.toContainText("private scratch text");
 });

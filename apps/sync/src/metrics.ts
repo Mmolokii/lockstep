@@ -40,6 +40,7 @@ export type AuthFailure = VerifyFailure | "wrong-room" | "timeout";
 const AUTH_FAILURES: readonly AuthFailure[] = [
   "malformed",
   "unsupported-algorithm",
+  "wrong-type",
   "unknown-key",
   "bad-signature",
   "invalid-claims",
@@ -107,9 +108,10 @@ export const noopConnectionMetrics: ConnectionMetrics = {
 
 /**
  * Why a document couldn't be opened. `missing` and `unreadable` mean stored
- * data is damaged; `unavailable` means the database didn't answer properly.
+ * data is damaged; `unavailable` means the database didn't answer properly, and
+ * `unknown` that there's no such document.
  */
-export const LOAD_FAILURES = ["missing", "unreadable", "unavailable"] as const;
+export const LOAD_FAILURES = ["missing", "unreadable", "unavailable", "unknown"] as const;
 export type LoadFailure = (typeof LOAD_FAILURES)[number];
 
 const LOST_REASONS: readonly LostReason[] = ["superseded", "deleted"];

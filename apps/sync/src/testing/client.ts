@@ -50,7 +50,10 @@ export function connectClient(options: ConnectOptions): TestClient {
   let ack: Map<number, number> | undefined;
   const origin = Symbol("server");
 
-  const send = (message: Message) => ws.send(encode(message));
+  // The browser's types refuse shared memory, which these frames never use.
+  const sendFrame = (frame: Uint8Array | string) =>
+    ws.send(frame as Uint8Array<ArrayBuffer> | string);
+  const send = (message: Message) => sendFrame(encode(message));
   const notify = () => {
     for (const listener of [...listeners]) listener();
   };
@@ -162,7 +165,7 @@ export function connectClient(options: ConnectOptions): TestClient {
         "an ack covering local state",
         timeoutMs,
       ).then(() => undefined),
-    sendRaw: (frame) => ws.send(frame),
+    sendRaw: sendFrame,
     send,
     close: () => ws.close(),
   };
