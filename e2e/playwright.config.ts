@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { defineConfig, devices } from "@playwright/test";
 
 const port = Number(process.env.WEB_PORT ?? 3000);
@@ -44,7 +44,7 @@ export default defineConfig({
       // Always test the production build: dev mode has different CSP and behaviour.
       // A reused local server must have been started with these settings for
       // the shared-room tests to pass.
-      command: "pnpm --filter @lockstep/web build && pnpm --filter @lockstep/web start",
+      command: "node support/web.ts",
       url: baseURL,
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
@@ -55,6 +55,11 @@ export default defineConfig({
         ROOM_TOKEN_PRIVATE_KEY: privateKey
           .export({ type: "pkcs8", format: "der" })
           .toString("base64"),
+        // Sign-in is on, with a fake GitHub (support/web.ts).
+        BETTER_AUTH_URL: baseURL,
+        BETTER_AUTH_SECRET: randomBytes(32).toString("base64url"),
+        GITHUB_CLIENT_ID: "e2e",
+        GITHUB_CLIENT_SECRET: "e2e",
         SYNC_PUBLIC_URL: `ws://127.0.0.1:${syncPort}`,
       },
     },

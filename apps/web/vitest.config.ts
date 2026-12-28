@@ -10,7 +10,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/lib/**/*.ts"],
-      exclude: ["src/**/*.test.ts"],
+      // auth.ts only wires better-auth to Postgres: the integration tests run it.
+      exclude: ["src/**/*.test.ts", "src/lib/auth.ts"],
       thresholds: standardCoverage,
     },
   },

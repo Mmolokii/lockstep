@@ -15,7 +15,7 @@
     },
     "apps/web": {
       "coverage": "standard",
-      "scripts": ["typecheck", "test", "test:coverage", "build"],
+      "scripts": ["typecheck", "test", "test:coverage", "test:integration", "build"],
       "requiresPaths": ["e2e/package.json"]
     },
     "packages/editor": {

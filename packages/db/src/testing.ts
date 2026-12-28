@@ -25,6 +25,21 @@ export async function createTestDatabase(
   return { url: url.href, drop: () => admin(baseUrl, `DROP DATABASE ${name} WITH (FORCE)`) };
 }
 
+/**
+ * Replaces the database of this name with an empty one, and returns its URL.
+ * For a suite whose servers may be killed before they could drop their own.
+ */
+export async function recreateTestDatabase(
+  name: "lockstep_e2e",
+  baseUrl: string = process.env.DATABASE_URL ?? DEFAULT_URL,
+): Promise<string> {
+  await admin(baseUrl, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+  await admin(baseUrl, `CREATE DATABASE ${name}`);
+  const url = new URL(baseUrl);
+  url.pathname = `/${name}`;
+  return url.href;
+}
+
 async function admin(connectionString: string, statement: string): Promise<void> {
   const client = new pg.Client({ connectionString, connectionTimeoutMillis: 5_000 });
   await client.connect();
