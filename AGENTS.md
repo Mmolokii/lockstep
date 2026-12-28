@@ -82,7 +82,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 
 | Path | What |
 |---|---|
-| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts`; GitHub sign-in in `src/lib/auth.ts` ([RFC 0003](docs/rfcs/0003-auth-and-access.md)) |
+| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts`; GitHub sign-in in `src/lib/auth.ts`, who may do what in `src/lib/roles.ts` ([RFC 0003](docs/rfcs/0003-auth-and-access.md)) |
 | `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation, batched saves with acks after the commit ([RFC 0002](docs/rfcs/0002-persistence.md)). Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
 | `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build, with a database of its own (`lockstep_e2e`) and a fake GitHub (`support/web.ts`). Needs `pnpm infra:up` |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
@@ -109,6 +109,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | Pending work names an open issue | `check-registry`, `check-contract`, `check-budgets` |
 | Bundles stay within budget: per route (what a page downloads) and in total | `e2e/tests/budgets.spec.ts` (Chromium), `check-budgets` ([ADR 0009](docs/adr/0009-route-bundle-budgets.md)) |
 | Migrations are expand-only, and merged ones never change | `check-migrations` (CI and the deploy gate); the migrator refuses a changed or skipped one |
+| Every route that changes something is made by `change` or `changeProject`, which check origin, session, rate limit, input and role | `apps/web/src/lib/routes.test.ts` |
 | Every schema change has a migration | `packages/db/src/schema.test.ts` |
 | Actions pinned to SHAs; no untrusted data interpolated into `run:`; least-privilege permissions | `scripts/workflows.test.mjs` |
 | CI and local run the same steps | `ci:local` parses `ci.yml` |
