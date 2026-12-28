@@ -25,10 +25,10 @@ describe("verify CLI exit codes", () => {
   });
 
   it("a pending scenario exits 2 and prints what it will check", () => {
-    const r = cli("viewer-rejected");
+    const r = cli("smoke");
     expect(r.status).toBe(2);
-    expect(r.stdout).toContain("closes the socket with code 4403");
-    expect(r.stdout).toContain("PENDING viewer-rejected (exit 2)");
+    expect(r.stdout).toContain("GET SMOKE_WEB_URL returns 200");
+    expect(r.stdout).toContain("PENDING smoke (exit 2)");
   });
 
   it("all accounts for every scenario, and exits 1 only if an active one failed", () => {
@@ -43,12 +43,6 @@ describe("verify CLI exit codes", () => {
     expect(pending).toBe(scenarios.length - active);
     expect(r.status).toBe(failed === 0 ? 0 : 1);
   }, 60_000);
-
-  it("--allow-pending turns pending into exit 0 with a visible notice", () => {
-    const r = cli("viewer-rejected", "--allow-pending");
-    expect(r.status).toBe(0);
-    expect(r.stdout).toContain("::notice title=verify viewer-rejected is pending::");
-  });
 
   it("an unknown command exits 1", () => {
     expect(cli("nonsense").status).toBe(1);

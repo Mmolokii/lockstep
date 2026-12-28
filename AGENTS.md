@@ -48,7 +48,7 @@ pnpm verify doctor
 | Migration safety | `pnpm check:migrations --base origin/main` |
 | Apply migrations to the local database (needs `pnpm infra:up`) | `pnpm --filter @lockstep/db migrate` |
 | Create a migration after editing `packages/db/src/schema.ts` | `pnpm --filter @lockstep/db generate --name <what-changed>` |
-| Security checks (audit + authorisation scenario) | `pnpm security:local` |
+| Security checks: audit + authorisation scenario (needs `pnpm infra:up`) | `pnpm security:local` |
 | **The whole CI gate, locally** | `pnpm ci:local` |
 
 The one CI step that can't run locally is CodeQL, which needs GitHub's analysis service. Everything else in `security.yml` runs through `pnpm security:local`.
@@ -67,7 +67,7 @@ Run one package's tests with `pnpm --filter @lockstep/<name> test`. Test files a
 | `list` | Every scenario, its status and tracking issue |
 | `sync-two-clients` | Two clients, concurrent same-line edits, identical state |
 | `offline-merge` | Offline edits merge cleanly on reconnect |
-| `viewer-rejected` | A viewer's raw edit closes with 4403 *(pending: #103)* |
+| `viewer-rejected` | A viewer's raw edits close with 4403 and change nothing |
 | `malformed-message` | Fuzzed frames never crash the server |
 | `smoke` | Deployed environment answers end to end *(pending: #52)* |
 | `all` | Every active scenario |

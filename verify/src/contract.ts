@@ -12,7 +12,11 @@ interface PackageRule {
 export interface Contract {
   readonly packages: Readonly<Record<string, PackageRule>>;
   readonly pending: readonly { path: string; script: string; issue: number; reason: string }[];
-  readonly sameImages: { workflow: string; compose: string; services: readonly string[] };
+  readonly sameImages: {
+    workflows: readonly string[];
+    compose: string;
+    services: readonly string[];
+  };
 }
 
 export function loadContract(root: string): Contract {
@@ -141,19 +145,20 @@ export async function checkContract(
     }
   }
 
-  const { workflow, compose, services } = contract.sameImages;
-  const workflowText = existsSync(join(root, workflow))
-    ? readFileSync(join(root, workflow), "utf8")
-    : "";
+  const { workflows, compose, services } = contract.sameImages;
   const composeText = readFileSync(join(root, compose), "utf8");
-  for (const service of services) {
-    const ci = serviceImage(workflowText, service);
-    const local = serviceImage(composeText, service);
-    checks.push({
-      name: `${service}: CI service image matches docker compose`,
-      ok: ci !== null && ci === local,
-      detail: `ci=${ci ?? "missing"} compose=${local ?? "missing"}`,
-    });
+  for (const workflow of workflows) {
+    const path = join(root, workflow);
+    const workflowText = existsSync(path) ? readFileSync(path, "utf8") : "";
+    for (const service of services) {
+      const ci = serviceImage(workflowText, service);
+      const local = serviceImage(composeText, service);
+      checks.push({
+        name: `${service}: ${workflow} service image matches docker compose`,
+        ok: ci !== null && ci === local,
+        detail: `ci=${ci ?? "missing"} compose=${local ?? "missing"}`,
+      });
+    }
   }
 
   return checks;

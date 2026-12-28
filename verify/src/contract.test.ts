@@ -33,7 +33,7 @@ const IMAGES =
 const contract = (over: Partial<Contract> = {}): Contract => ({
   packages: { "packages/a": { coverage: "critical", scripts: ["test"] } },
   pending: [],
-  sameImages: { workflow: "ci.yml", compose: "compose.yml", services: ["postgres", "redis"] },
+  sameImages: { workflows: ["ci.yml"], compose: "compose.yml", services: ["postgres", "redis"] },
   ...over,
 });
 
@@ -108,11 +108,15 @@ describe("checkContract", () => {
     expect(failed(await checkContract(root, c, open))[0]?.detail).toContain("move it into");
   });
 
-  it("fails when CI and compose run different images", async () => {
+  it("fails when any workflow and compose run different images", async () => {
     pkg("packages/a", { test: "vitest" }, "criticalCoverage");
-    write("ci.yml", IMAGES.replace("redis:8-alpine", "redis:7"));
-    const bad = failed(await checkContract(root, contract(), open));
-    expect(bad.map((c) => c.name)).toEqual(["redis: CI service image matches docker compose"]);
+    write("security.yml", IMAGES.replace("redis:8-alpine", "redis:7"));
+    const c = contract();
+    const sameImages = { ...c.sameImages, workflows: ["ci.yml", "security.yml"] };
+    const bad = failed(await checkContract(root, { ...c, sameImages }, open));
+    expect(bad.map((b) => b.name)).toEqual([
+      "redis: security.yml service image matches docker compose",
+    ]);
   });
 
   it("the repository's own contract passes (issue lookups stubbed open)", async () => {

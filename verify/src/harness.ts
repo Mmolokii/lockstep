@@ -121,7 +121,13 @@ export interface Client {
 }
 
 /** A production SyncClient on a real socket, with its frames recorded. Connects at once. */
-export function openClient(ctx: Ctx, server: ServerProcess, docId: string, name: string): Client {
+export function openClient(
+  ctx: Ctx,
+  server: ServerProcess,
+  docId: string,
+  name: string,
+  role: "editor" | "viewer" = "editor",
+): Client {
   const doc = new Y.Doc();
   // Yjs breaks ties between concurrent inserts by client ID: seeded, so a replay is exact.
   doc.clientID = Math.floor(ctx.random() * 2 ** 32);
@@ -156,7 +162,7 @@ export function openClient(ctx: Ctx, server: ServerProcess, docId: string, name:
       url: `ws://127.0.0.1:${server.port}`,
       docId,
       doc,
-      token: () => tokenFor(server.keys, docId, "editor", { sub: name }),
+      token: () => tokenFor(server.keys, docId, role, { sub: name }),
       socket,
       random: ctx.random,
     }),

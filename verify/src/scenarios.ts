@@ -3,6 +3,7 @@ import type { Check } from "./report.ts";
 import { malformedMessage } from "./scenarios/malformed-message.ts";
 import { offlineMerge } from "./scenarios/offline-merge.ts";
 import { syncTwoClients } from "./scenarios/sync-two-clients.ts";
+import { viewerRejected } from "./scenarios/viewer-rejected.ts";
 import type { Teardown } from "./teardown.ts";
 
 /**
@@ -87,15 +88,17 @@ export const scenarios: readonly Scenario[] = [
     name: "viewer-rejected",
     summary: "A viewer's raw edit closes the socket with 4403 and changes nothing",
     asserts: [
-      "A viewer connects with a valid viewer room token",
-      "The viewer sends a raw sync `update` message",
-      "The server closes the socket with code 4403",
+      "A viewer connects with a valid viewer room token, and can read the document",
+      "The viewer sends a raw sync `update` message: the server closes the socket with code 4403",
       "A viewer sending a non-empty sync step 2 is also closed with 4403",
-      "The room's state vector is unchanged afterwards",
+      "The room's state vector and its deletions are unchanged after every attempt",
+      "The same edits from an editor do change the document, so the attacks were real",
+      "An honest viewer keeps reading throughout, and can reconnect",
     ],
-    requires: ["apps/sync", "apps/web", "packages/protocol"],
+    requires: ["apps/sync", "packages/sync-client", "packages/protocol"],
     issue: 103,
-    status: "pending",
+    status: "active",
+    run: viewerRejected,
   },
   {
     name: "malformed-message",

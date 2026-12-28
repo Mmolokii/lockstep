@@ -240,4 +240,4 @@ The first client in a room waits for `auth-ok` while the server loads the docume
 - **#31:** a round-trip test for every message, and one for each decoder error kind.
 - **#32:** the fuzz suite, `pnpm test:fuzz`. Random, truncated and mutated frames never throw.
 - **`pnpm verify malformed-message`:** fuzzed frames get 4400, and the server survives (#102).
-- **`pnpm verify viewer-rejected`:** a viewer's update or non-empty step 2 gets 4403, and the room is unchanged (#103).
+- **`pnpm verify viewer-rejected`:** a viewer's update or non-empty step 2 gets 4403, and the room is unchanged, deletions included (#103). Deletions don't show in a state vector, so it compares the whole state.

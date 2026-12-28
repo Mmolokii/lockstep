@@ -36,8 +36,6 @@ Commands:
 Options:
   --offline              check-*: skip GitHub issue-state lookups (local only; CI never skips)
   --seed <n>             <scenario>|all: replay a run with the same random choices (printed on every run)
-  --allow-pending        <scenario>: exit 0 instead of 2 when pending, with a CI notice. Only safe
-                         where check-registry also runs (it fails if the tracking issue is closed)
 
 Exit codes: 0 pass · 1 fail · 2 pending`;
 
@@ -73,7 +71,6 @@ async function runScenario(s: Scenario, seed: number): Promise<Outcome> {
 async function main(argv: string[]): Promise<number> {
   const [command, ...rest] = argv;
   const offline = rest.includes("--offline");
-  const allowPending = rest.includes("--allow-pending");
   const seedIdx = rest.indexOf("--seed");
   const seed = seedIdx !== -1 ? Number(rest[seedIdx + 1]) : Math.floor(Math.random() * 2 ** 31);
   if (!Number.isInteger(seed)) {
@@ -148,13 +145,6 @@ async function main(argv: string[]): Promise<number> {
   }
   const outcome = await runScenario(scenario, seed);
   console.log(formatOutcome(scenario.name, outcome));
-  if (outcome === "pending" && allowPending) {
-    // GitHub Actions renders this as a visible annotation on the run.
-    console.log(
-      `::notice title=verify ${scenario.name} is pending::Tracked in #${scenario.issue}; enforced by check-registry.`,
-    );
-    return ExitCode.pass;
-  }
   return ExitCode[outcome];
 }
 

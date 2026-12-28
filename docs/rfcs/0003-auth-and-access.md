@@ -348,7 +348,7 @@ BUILD_PROMPT chose better-auth. It passed the checks above with two settings cha
 | Claim | Test | Issue |
 |---|---|---|
 | Missing, expired, wrong-room, forged and wrong-`typ` tokens are refused | Real sockets | #73 |
-| A viewer can't change a character | Raw update and step 2 frames: 4403, and the state vector is unchanged | #74, #103 |
+| A viewer can't change a character | Raw update and step 2 frames: 4403, and the state vector and deletions are unchanged | #74, #103 |
 | Every role and action | The whole roles table in one test; each route also tests every role as it's added | #71 onwards |
 | Revoked → closed within 1 s | Real `web` route, real sync server | #77 |
 | **An old token doesn't get back in** | Reconnect with the same token after 4403. Must fail with the grant check removed | #77 |

@@ -31,7 +31,7 @@
     "check:contract": "pnpm verify check-contract",
     "ci:local": "node scripts/ci-local.mjs",
     "check:migrations": "node scripts/check-migrations.mjs",
-    "security:local": "pnpm audit --audit-level high && pnpm verify viewer-rejected --allow-pending && pnpm verify check-registry",
+    "security:local": "pnpm audit --audit-level high && pnpm verify viewer-rejected && pnpm verify check-registry",
     "test:e2e": "pnpm --filter @lockstep/e2e test:e2e"
   },
   "devDependencies": {

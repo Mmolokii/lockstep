@@ -42,7 +42,7 @@
   "pending": [],
   "sameImages": {
     "$comment": "CI service containers must run the same images as local docker compose.",
-    "workflow": ".github/workflows/ci.yml",
+    "workflows": [".github/workflows/ci.yml", ".github/workflows/security.yml"],
     "compose": "infra/docker-compose.yml",
     "services": ["postgres", "redis"]
   }
