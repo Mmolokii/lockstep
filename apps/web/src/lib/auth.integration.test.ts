@@ -5,7 +5,7 @@ import { accounts, rateLimits, sessions, users, verifications } from "@lockstep/
 import { createTestDatabase, type TestDatabase } from "@lockstep/db/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { codeFor, FAKE_TOKEN_PREFIX, type FakeProfile } from "../testing/fake-github.ts";
-import { type Auth, createAuth } from "./auth.ts";
+import { createServer, type Server } from "./server.ts";
 
 // The real handler and a real Postgres. Only GitHub is fake.
 const ORIGIN = "https://lockstep.example";
@@ -18,17 +18,17 @@ const config = {
 };
 let database: TestDatabase;
 let client: DatabaseClient;
-let auth: Auth;
+let server: Server;
 let logged: string[];
 
 beforeAll(async () => {
   database = await createTestDatabase();
   await migrateDatabase(database.url);
   client = createDatabase(database.url);
-  auth = createAuth({ ...config, databaseUrl: database.url });
+  server = createServer({ ...config, databaseUrl: database.url });
 });
 afterAll(async () => {
-  await auth.close();
+  await server.close();
   await client.close();
   await database.drop();
 });
@@ -50,7 +50,7 @@ class Browser {
   setCookies: string[] = [];
 
   async request(method: string, path: string, body?: object, headers: Record<string, string> = {}) {
-    const response = await auth.handle(
+    const response = await server.auth.handle(
       new Request(`${ORIGIN}/api/auth${path}`, {
         method,
         headers: {
@@ -98,7 +98,7 @@ class Browser {
   }
 
   user() {
-    return auth.userFrom(
+    return server.auth.userFrom(
       new Headers({ cookie: [...this.cookies].map((c) => c.join("=")).join("; ") }),
     );
   }
@@ -206,7 +206,7 @@ describe("attacks on signing in", () => {
     const [session] = await client.db.select().from(sessions);
     for (const value of [session?.token, `${session?.token}.${"A".repeat(43)}=`]) {
       const cookie = `__Secure-better-auth.session_token=${encodeURIComponent(value ?? "")}`;
-      expect(await auth.userFrom(new Headers({ cookie }))).toBeUndefined();
+      expect(await server.auth.userFrom(new Headers({ cookie }))).toBeUndefined();
     }
   });
 

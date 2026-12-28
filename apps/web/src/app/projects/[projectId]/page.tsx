@@ -1,0 +1,53 @@
+import { findProject, listMembers } from "@lockstep/db/projects";
+import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+import { withoutValues } from "../../../lib/log.ts";
+import { can } from "../../../lib/roles.ts";
+import { isDocId as isUuid } from "../../../lib/room-token.ts";
+import { getServer } from "../../../lib/server.ts";
+import { ProjectNameForm } from "../../project-name-form.tsx";
+
+export const metadata: Metadata = { title: "Project · Lockstep" };
+
+interface Props {
+  params: Promise<{ projectId: string }>;
+}
+
+export default async function ProjectPage({ params }: Props) {
+  const { projectId } = await params;
+  const server = getServer();
+  const user = await server?.auth.userFrom(await headers());
+  // The same for every ID, so it doesn't say which ones exist.
+  if (server === undefined || user === undefined) redirect("/");
+  if (!isUuid(projectId)) notFound();
+  const { project, members } = await withoutValues("reading a project", async () => {
+    const project = await findProject(server.db, { projectId, userId: user.id });
+    return { project, members: project ? await listMembers(server.db, projectId) : [] };
+  });
+  if (project === undefined) notFound();
+  return (
+    <main className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-16">
+      <a href="/" className="underline">
+        All projects
+      </a>
+      <h1 className="text-3xl font-semibold tracking-tight break-words">{project.name}</h1>
+      <p className="text-neutral-600 dark:text-neutral-400">
+        Your role: {project.role}. Files arrive in a later milestone.
+      </p>
+      {can(project.role, "project.rename") && <ProjectNameForm project={project} />}
+      <section aria-labelledby="members" className="flex flex-col gap-2">
+        <h2 id="members" className="text-xl font-semibold">
+          Members
+        </h2>
+        <ul className="flex flex-col gap-1">
+          {members.map((member) => (
+            <li key={member.userId}>
+              {member.name} ({member.githubLogin}), {member.role}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </main>
+  );
+}

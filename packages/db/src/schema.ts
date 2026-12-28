@@ -159,3 +159,34 @@ export const rateLimits = pgTable(
   },
   (t) => [index("rate_limits_reset_at_idx").on(t.resetAt)],
 );
+
+export const projects = pgTable("projects", {
+  id: uuid().primaryKey().defaultRandom(),
+  name: text().notNull(),
+  createdAt: createdAt(),
+});
+
+export const ROLES = ["owner", "editor", "viewer"] as const;
+export type Role = (typeof ROLES)[number];
+
+/** Who can use a project. No row means no access. */
+export const projectMembers = pgTable(
+  "project_members",
+  {
+    /** Names this person's current access. A new role gets a new ID (RFC 0003). */
+    grantId: uuid("grant_id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text({ enum: ROLES }).notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("project_members_project_user_unique").on(t.projectId, t.userId),
+    index("project_members_user_id_idx").on(t.userId),
+    check("project_members_role", sql`${t.role} IN ('owner', 'editor', 'viewer')`),
+  ],
+);

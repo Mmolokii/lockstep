@@ -5,6 +5,8 @@ export {
   docSnapshots,
   docUpdates,
   documents,
+  projectMembers,
+  projects,
   rateLimits,
   sessions,
   users,

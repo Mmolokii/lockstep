@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
+    "./projects": "./src/projects.ts",
     "./rate-limit": "./src/rate-limit.ts",
     "./schema": "./src/schema.ts",
     "./store": "./src/store.ts",

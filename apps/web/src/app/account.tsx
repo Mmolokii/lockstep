@@ -2,18 +2,7 @@
 
 import { useState } from "react";
 import { countUnsaved, deleteRoomCopies } from "../lib/local-copies.ts";
-
-const BUTTON =
-  "rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800";
-
-/** better-auth only accepts JSON, which another site can't send without permission. */
-function post(path: string, body: object): Promise<Response> {
-  return fetch(`/api/auth/${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
+import { BUTTON, send } from "./api.ts";
 
 export function SignIn({ failed }: { failed: boolean }) {
   const [busy, setBusy] = useState(false);
@@ -23,7 +12,7 @@ export function SignIn({ failed }: { failed: boolean }) {
     setBusy(true);
     setError(false);
     try {
-      const response = await post("sign-in/social", {
+      const response = await send("POST", "auth/sign-in/social", {
         provider: "github",
         callbackURL: "/",
         errorCallbackURL: "/?signin=failed",
@@ -56,7 +45,7 @@ export function SignOut() {
   const signOut = async () => {
     setStep("busy");
     try {
-      if (!(await post("sign-out", {})).ok) throw new Error("sign-out was refused");
+      if (!(await send("POST", "auth/sign-out", {})).ok) throw new Error("sign-out was refused");
     } catch {
       // Still signed in, so nothing is deleted.
       setStep("failed");
