@@ -19,8 +19,8 @@
  │ Y.Doc per file + tree doc │
  │   ↕ y-indexeddb (offline) │
  │ sync-client ──────────────┼── WebSocket ──▶ sync (Node, ws) ×N ──▶ Postgres
- │   ↑ room token            │                    ↕ Redis pub/sub
- └───┼───────────────────────┘                    ↑ revocations
+ │   ↑ room token            │                    ↕ Redis pub/sub (M7)
+ └───┼───────────────────────┘                    ↑ "access ended" notices
      └──── HTTPS ────────────────────────▶ web (Next.js) ──▶ Postgres
 ```
 
@@ -61,8 +61,11 @@ Only one server may write a document. Each load raises the document's epoch, and
 
 - The browser gets a short-lived room token (EdDSA-signed, about 5 minutes) from `web` and sends it in the first WebSocket message, never in the URL.
 - The sync server checks permissions at connect **and on every message**. Viewers can't send updates or a non-empty sync step 2.
-- Revocations are pushed to sync servers, which close affected sockets immediately with 4403.
-- Share-link tokens are stored hashed. Message contents are never logged.
+- People sign in with GitHub, and are an owner, editor or viewer of each project.
+- A token names the *grant* it came from. When access ends, `web` notifies the sync server, which closes the sockets (4403) and refuses older tokens with that grant. The sync server also checks Postgres every minute, and each socket re-authenticates hourly.
+- Share-link secrets sit after the `#` of the URL and are stored hashed. Message contents are never logged.
+
+The full design and the threat model are in [RFC 0003](docs/rfcs/0003-auth-and-access.md).
 
 ## Scaling (_planned_, M7)
 

@@ -16,7 +16,7 @@
 | Raw-message authorisation test (viewer → 4403) | ⏳ pending #103 | `pnpm verify viewer-rejected` |
 | Per-message authZ, room tokens, revocation | ⏳ M5 | ADR 0006, #72–#77 |
 | Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
-| STRIDE threat model | ⏳ M5 | RFC 0003 (#69) |
+| STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |
 
 ## Review structure (M8)
 

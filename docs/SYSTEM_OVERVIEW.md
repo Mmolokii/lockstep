@@ -112,7 +112,7 @@ Making the editor itself is the easy part. The hard part is the distributed syst
 | **protocol** | Message formats and close codes | One source of truth shared by client and server |
 | **sync-client** | Connection lifecycle in the browser | Keeps the UI independent of networking details |
 | **Postgres** | Durable storage | Relational data plus the append-only update log |
-| **Redis** | Pub/sub between sync instances, revocation events | Lets a room span several servers |
+| **Redis** | Pub/sub between sync instances | Lets a room span several servers |
 
 ### Key architectural decisions
 
@@ -243,6 +243,8 @@ Writing down *when* you'd change a design is a senior-engineer habit. It shows y
 ## 7. Security
 
 ### Threat model (STRIDE)
+
+A summary. The full version, with each threat's test and the risks we accept, is in [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride).
 
 Assets to protect: **document contents** (which may include secrets people paste into code), sessions, room tokens, share links, and service availability.
 
