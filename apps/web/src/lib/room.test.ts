@@ -5,13 +5,13 @@ import { fetchRoomToken, statusLabel } from "./room.ts";
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
 
 describe("fetchRoomToken", () => {
-  it("POSTs the doc ID as JSON and returns the token from the body", async () => {
+  it("asks for the document and returns the token from the body", async () => {
     const fetchImpl = vi.fn(async () => Response.json({ token: "t.o.k", url: "ws://x:1" }));
     expect(await fetchRoomToken(DOC, fetchImpl)).toBe("t.o.k");
-    expect(fetchImpl).toHaveBeenCalledWith("/api/room-token", {
+    expect(fetchImpl).toHaveBeenCalledWith(`/api/rooms/${DOC}/token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ doc: DOC }),
+      body: "{}",
       cache: "no-store",
     });
   });

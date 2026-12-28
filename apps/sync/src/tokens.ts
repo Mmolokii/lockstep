@@ -17,6 +17,8 @@ export interface RoomClaims {
   /** Document (room) ID. */
   doc: string;
   role: TokenRole;
+  /** The access this token came from. When that ends, so does the token (RFC 0003). */
+  grant: string;
   /** Expiry, seconds since the epoch. */
   exp: number;
   /** Token ID, for audit and future revocation lists. */
@@ -26,6 +28,7 @@ export interface RoomClaims {
 export type VerifyFailure =
   | "malformed"
   | "unsupported-algorithm"
+  | "wrong-type"
   | "unknown-key"
   | "bad-signature"
   | "invalid-claims"
@@ -37,6 +40,7 @@ export interface TokenVerifier {
   verify(token: string): VerifyResult;
 }
 
+const ROOM_TOKEN_TYPE = "JWT";
 const PART = /^[A-Za-z0-9_-]+$/;
 /** Tolerated clock difference between `web` and `sync`. */
 const CLOCK_SKEW_SECONDS = 30;
@@ -63,11 +67,11 @@ function nonEmpty(value: unknown): value is string {
 
 function parseClaims(payload: unknown): RoomClaims | undefined {
   if (!isRecord(payload)) return undefined;
-  const { sub, doc, role, exp, jti } = payload;
-  if (!nonEmpty(sub) || !nonEmpty(doc) || !nonEmpty(jti)) return undefined;
+  const { sub, doc, role, grant, exp, jti } = payload;
+  if (!nonEmpty(sub) || !nonEmpty(doc) || !nonEmpty(grant) || !nonEmpty(jti)) return undefined;
   if (role !== "editor" && role !== "viewer") return undefined;
   if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return undefined;
-  return { sub, doc, role, exp, jti };
+  return { sub, doc, role, grant, exp, jti };
 }
 
 /**
@@ -94,6 +98,8 @@ export function createTokenVerifier(
       const header = decodeJson(headerPart);
       if (!isRecord(header)) return { ok: false, reason: "malformed" };
       if (header.alg !== "EdDSA") return { ok: false, reason: "unsupported-algorithm" };
+      // `web` signs other things with the same key. None of them may pass for a room token.
+      if (header.typ !== ROOM_TOKEN_TYPE) return { ok: false, reason: "wrong-type" };
       const key = typeof header.kid === "string" ? publicKeys.get(header.kid) : undefined;
       if (key === undefined) return { ok: false, reason: "unknown-key" };
 
@@ -109,9 +115,9 @@ export function createTokenVerifier(
   };
 }
 
-/** Signs a room token. Used by tests and the verify CLI now, and by `web` from M5. */
+/** Signs a room token, for tests and the verify CLI. `web` has its own: apps/web/src/lib/room-token.ts. */
 export function signRoomToken(claims: RoomClaims, privateKey: KeyObject, kid: string): string {
-  const head = `${encodePart({ alg: "EdDSA", typ: "JWT", kid })}.${encodePart(claims)}`;
+  const head = `${encodePart({ alg: "EdDSA", typ: ROOM_TOKEN_TYPE, kid })}.${encodePart(claims)}`;
   const signature = sign(null, Buffer.from(head), privateKey).toString("base64url");
   return `${head}.${signature}`;
 }

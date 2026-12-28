@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { uuidV4 } from "./uuid.ts";
+import { isUuid, uuidV4 } from "./uuid.ts";
 
 const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -17,4 +17,12 @@ describe("uuidV4", () => {
     expect(a).toMatch(V4);
     expect(uuidV4()).not.toBe(a);
   });
+});
+
+it("isUuid accepts only a whole, lowercase UUID", () => {
+  const id = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
+  expect(isUuid(id)).toBe(true);
+  for (const bad of [id.toUpperCase(), `${id}x`, ` ${id}`, `${id}\n`, "", 42, undefined, [id]]) {
+    expect(isUuid(bad)).toBe(false);
+  }
 });

@@ -1,5 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { expect, type Page, test } from "@playwright/test";
+import { createRoom } from "../support/room.ts";
 import { editor } from "../support/scratch.ts";
 import { signIn, signInButton, signOutButton, visitGitHub } from "../support/sign-in.ts";
 
@@ -10,8 +10,7 @@ const roomCopies = (page: Page) =>
   );
 
 async function writeInRoom(page: Page, status: string | RegExp) {
-  await page.goto(`/scratch?doc=${randomUUID()}`);
-  await expect(editor(page)).toBeVisible();
+  await createRoom(page);
   await editor(page).click();
   await page.keyboard.type("shared text");
   await expect(editor(page)).toContainText("shared text");

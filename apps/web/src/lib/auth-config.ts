@@ -14,7 +14,8 @@ const NAMES = [
   "GITHUB_CLIENT_ID",
   "GITHUB_CLIENT_SECRET",
 ] as const;
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Host names that never leave this machine. */
+export const LOOPBACK: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /**
  * Undefined (sign-in off) when none of the settings are there. If only some

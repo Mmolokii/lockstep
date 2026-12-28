@@ -3,7 +3,12 @@
 import { randomUUID } from "node:crypto";
 import { migrateDatabase } from "@lockstep/db";
 import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
-import { startTestPostgres, type TestPostgres } from "@lockstep/db/testing";
+import {
+  addTestDocument,
+  asRole,
+  startTestPostgres,
+  type TestPostgres,
+} from "@lockstep/db/testing";
 import { CloseCode } from "@lockstep/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -27,8 +32,9 @@ beforeAll(async () => {
 afterAll(async () => {
   await postgres?.remove();
 }, 30_000);
-beforeEach(() => {
+beforeEach(async () => {
   docId = randomUUID();
+  await addTestDocument(postgres.url, docId);
 });
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => s.close()));
@@ -36,7 +42,7 @@ afterEach(async () => {
 });
 
 async function start(options: Partial<SyncServerOptions> = {}) {
-  const store = createPostgresStore({ connectionString: postgres.url });
+  const store = createPostgresStore({ connectionString: asRole(postgres.url, "lockstep_sync") });
   stores.push(store);
   server = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 50, ...options });
   servers.push(server);
@@ -119,7 +125,9 @@ describe("Postgres stopped", () => {
     for (const update of await stored()) Y.applyUpdate(saved, update);
     expect(Y.equalSnapshots(Y.snapshot(saved), Y.snapshot(a.doc))).toBe(true);
     // And new rooms open again.
-    const other = connect(randomUUID());
+    const another = randomUUID();
+    await addTestDocument(postgres.url, another);
+    const other = connect(another);
     await other.handshake;
   }, 60_000);
 

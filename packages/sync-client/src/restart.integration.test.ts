@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { migrateDatabase } from "@lockstep/db";
 import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
 import {
+  addTestDocument,
+  asRole,
   createTestDatabase,
   startTestPostgres,
   type TestDatabase,
@@ -272,19 +274,22 @@ describe("the server crashes before saving (#66)", () => {
     await migrateDatabase(database.url);
     store = createPostgresStore({ connectionString: database.url });
   });
+  beforeEach(() => addTestDocument(database.url, docId));
   afterAll(async () => {
     await store.close();
     await database.drop();
   });
   const startWithPostgres = (port: number, flushIntervalMs: number) =>
     start(port, {
-      DATABASE_URL: database.url,
+      DATABASE_URL: asRole(database.url, "lockstep_sync"),
       SYNC_FLUSH_INTERVAL_MS: String(flushIntervalMs),
     });
 
   /** What Postgres alone holds. Only while no server runs: loading takes over the document. */
   async function saved(): Promise<{ lastSeq: number; words: string[]; doc: Y.Doc }> {
-    const { snapshot, updates, lastSeq } = await store.load(docId);
+    const stored = await store.load(docId);
+    if (stored === undefined) throw new Error("the document is gone");
+    const { snapshot, updates, lastSeq } = stored;
     const doc = new Y.Doc();
     if (snapshot !== undefined) Y.applyUpdate(doc, snapshot.state);
     for (const { update } of updates) Y.applyUpdate(doc, update);
@@ -393,12 +398,13 @@ describe("Postgres and the server restart together, with nobody left (#184)", ()
     postgres = await startTestPostgres();
     await migrateDatabase(postgres.url);
   }, 60_000);
+  beforeEach(() => addTestDocument(postgres.url, docId));
   afterAll(async () => {
     await postgres?.remove();
   }, 30_000);
   const startWithPostgres = (port: number) =>
     start(port, {
-      DATABASE_URL: postgres.url,
+      DATABASE_URL: asRole(postgres.url, "lockstep_sync"),
       SYNC_FLUSH_INTERVAL_MS: "200",
       SYNC_COMPACT_ROWS: "5",
     });
@@ -416,6 +422,7 @@ describe("Postgres and the server restart together, with nobody left (#184)", ()
   /** A document written, compacted and left alone: a snapshot with newer updates after it. */
   async function compacted(port: number): Promise<{ docId: string; author: Person }> {
     const doc = randomUUID();
+    await addTestDocument(postgres.url, doc);
     const author = new Person("c", port, doc);
     await author.synced();
     for (let i = 0; i < 5; i++) {

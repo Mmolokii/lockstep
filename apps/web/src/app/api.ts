@@ -1,5 +1,9 @@
 /** Sends a change to one of our routes, which accept only JSON. */
-export function send(method: "POST" | "PATCH", path: string, body: object): Promise<Response> {
+export function send(
+  method: "POST" | "PATCH" | "PUT",
+  path: string,
+  body: object,
+): Promise<Response> {
   return fetch(`/api/${path}`, {
     method,
     headers: { "content-type": "application/json" },

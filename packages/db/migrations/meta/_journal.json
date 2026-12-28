@@ -22,6 +22,20 @@
       "when": 1798444931140,
       "tag": "0002_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798447171034,
+      "tag": "0003_documents-in-projects",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798447214091,
+      "tag": "0004_database-roles",
+      "breakpoints": true
     }
   ]
 }

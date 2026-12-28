@@ -71,10 +71,10 @@ describe("migrateDatabase", () => {
   it("applies only the new migration to an existing database, and keeps its data", async () => {
     await migrateDatabase(database.url, folder);
     await client.query("INSERT INTO documents (id) VALUES ($1)", [DOC]);
-    addMigration("9999_kind", "ALTER TABLE documents ADD COLUMN kind text DEFAULT 'file';");
-    expect(await migrateDatabase(database.url, folder)).toEqual(["9999_kind"]);
-    expect((await client.query("SELECT id, kind FROM documents")).rows).toEqual([
-      { id: DOC, kind: "file" },
+    addMigration("9999_note", "ALTER TABLE documents ADD COLUMN note text DEFAULT 'x';");
+    expect(await migrateDatabase(database.url, folder)).toEqual(["9999_note"]);
+    expect((await client.query("SELECT id, note FROM documents")).rows).toEqual([
+      { id: DOC, note: "x" },
     ]);
     // The previous release's migrator still runs against the newer schema.
     expect(await migrateDatabase(database.url)).toEqual([]);
@@ -109,12 +109,12 @@ describe("migrateDatabase", () => {
 
   it("gives up on a locked table instead of queueing behind it", async () => {
     await migrateDatabase(database.url, folder);
-    addMigration("9999_kind", "ALTER TABLE documents ADD COLUMN kind text;");
+    addMigration("9999_note", "ALTER TABLE documents ADD COLUMN note text;");
     await client.query("BEGIN; LOCK TABLE documents IN ACCESS SHARE MODE");
     const failure = await migrateDatabase(database.url, folder).catch((e: Error) => e);
     expect(String((failure as Error).cause ?? failure)).toMatch(/lock timeout/);
     await client.query("ROLLBACK");
-    expect(await migrateDatabase(database.url, folder)).toEqual(["9999_kind"]);
+    expect(await migrateDatabase(database.url, folder)).toEqual(["9999_note"]);
   });
 
   it("runs from the command line, and never prints the password", async () => {

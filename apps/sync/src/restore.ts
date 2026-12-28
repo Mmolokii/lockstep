@@ -15,6 +15,11 @@ export class DamagedDocumentError extends Error {
   }
 }
 
+/** There's no such document: it was never created, or it has been deleted. */
+export class UnknownDocumentError extends Error {
+  override readonly name = "UnknownDocumentError";
+}
+
 /** Rebuilds a document from its snapshot and the updates after it (RFC 0002, Load path). */
 export function restore(saved: SavedDocument): Y.Doc {
   const { snapshot, updates, lastSeq } = saved;

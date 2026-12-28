@@ -1,10 +1,12 @@
+import { type DocumentAccess, findDocumentAccess } from "@lockstep/db/documents";
 import { findProject, type ProjectSummary } from "@lockstep/db/projects";
 import type { z } from "zod";
 import type { User } from "./auth.ts";
 import { logEvent } from "./log.ts";
 import { type Action, can } from "./roles.ts";
-import { isDocId as isUuid } from "./room-token.ts";
+import type { TokenIssuer } from "./room-token.ts";
 import { getServer, type Server } from "./server.ts";
+import { isUuid } from "./uuid.ts";
 
 const MAX_BODY_BYTES = 16 * 1024;
 
@@ -20,15 +22,17 @@ interface Rules<T> {
   readonly body: z.ZodType<T>;
 }
 
-type Context<P> = { params: Promise<P> };
+/** The IDs in the path, as sent. */
+type Params = Readonly<{ projectId?: string; docId?: string }>;
+type Context = { params: Promise<Params> };
 
 /** Refused, with a status and a reason that's safe to show. */
 const refuse = (status: number, error: string, headers?: HeadersInit) =>
   Response.json({ error }, { status, ...(headers && { headers }) });
 
 /**
- * Every route that changes something is made by `change` or `changeProject`,
- * which check the request before the route's own code sees it (RFC 0003).
+ * Every route that changes something is made by `change`, `changeProject` or
+ * `changeDocument`, which check the request before the route's own code sees it (RFC 0003).
  * routes.test.ts fails for one that isn't.
  */
 export function change<T>(rules: Rules<T>, run: (change: Change<T>) => Promise<Response>) {
@@ -39,18 +43,45 @@ export function change<T>(rules: Rules<T>, run: (change: Change<T>) => Promise<R
 export function changeProject<T>(
   action: Action,
   rules: Rules<T>,
-  run: (change: Change<T> & { readonly project: ProjectSummary }) => Promise<Response>,
+  run: (
+    change: Change<T> & { readonly project: ProjectSummary; readonly params: Params },
+  ) => Promise<Response>,
 ) {
-  return (request: Request, { params }: Context<{ projectId: string }>) =>
+  return (request: Request, context: Context) =>
     checked(rules, request, async (change) => {
-      const { projectId } = await params;
+      const params = await context.params;
+      const { projectId } = params;
       const project = isUuid(projectId)
         ? await findProject(change.server.db, { projectId, userId: change.user.id })
         : undefined;
       // The same answer whether it exists or not, so IDs can't be tested.
       if (project === undefined) return refuse(404, "not found");
       if (!can(project.role, action)) return refuse(403, "your role doesn't allow this");
-      return run({ ...change, project });
+      return run({ ...change, project, params });
+    });
+}
+
+interface ChangeDocument<T> extends Change<T> {
+  readonly rooms: TokenIssuer;
+  readonly docId: string;
+  readonly access: DocumentAccess;
+}
+
+/** For routes under /rooms/[docId]: the document's own project decides, whatever the request says. */
+export function changeDocument<T>(
+  action: Action,
+  rules: Rules<T>,
+  run: (change: ChangeDocument<T>) => Promise<Response>,
+) {
+  return (request: Request, context: Context) =>
+    checked(rules, request, async (change) => {
+      const { rooms, db } = change.server;
+      const { docId } = await context.params;
+      if (rooms === undefined || !isUuid(docId)) return refuse(404, "not found");
+      const access = await findDocumentAccess(db, { docId, userId: change.user.id });
+      if (access === undefined) return refuse(404, "not found");
+      if (!can(access.role, action)) return refuse(403, "your role doesn't allow this");
+      return run({ ...change, rooms, docId, access });
     });
 }
 

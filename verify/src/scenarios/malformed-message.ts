@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { decode, encode, PROTOCOL_VERSION } from "@lockstep/protocol";
 import { connectClient, type TestClient, tokenFor } from "@lockstep/sync/testing";
 import * as Y from "yjs";
@@ -53,7 +52,7 @@ const FLIPPED = 60;
 export async function malformedMessage(ctx: ScenarioContext): Promise<Check[]> {
   const { random } = ctx;
   const server = await startServer(ctx);
-  const docId = randomUUID();
+  const docId = await server.newDocument();
   const healthy = openClient(ctx, server, docId, "healthy");
   const peer = openClient(ctx, server, docId, "peer");
   await Promise.all([healthy.synced(), peer.synced()]);
@@ -94,7 +93,7 @@ export async function malformedMessage(ctx: ScenarioContext): Promise<Check[]> {
   // to send. So either outcome is fine, in a room of its own; crashing isn't.
   const flips = { refused: 0, accepted: 0 };
   for (let i = 0; i < FLIPPED; i++) {
-    const bad = await attacker(ctx, server, randomUUID(), false);
+    const bad = await attacker(ctx, server, await server.newDocument(), false);
     bad.sendRaw(flippedUpdate(random));
     bad.send({ type: "ping", nonce: 1 });
     const outcome = await Promise.race([

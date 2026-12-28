@@ -5,7 +5,12 @@ import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { migrateDatabase } from "@lockstep/db";
 import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
-import { createTestDatabase, type TestDatabase } from "@lockstep/db/testing";
+import {
+  addTestDocument,
+  asRole,
+  createTestDatabase,
+  type TestDatabase,
+} from "@lockstep/db/testing";
 import { CloseCode } from "@lockstep/protocol";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -35,8 +40,9 @@ afterAll(async () => {
   await sql.end();
   await database.drop();
 });
-beforeEach(() => {
+beforeEach(async () => {
   docId = randomUUID();
+  await addTestDocument(database.url, docId);
 });
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => s.close()));
@@ -51,7 +57,7 @@ afterEach(async () => {
 
 /** A server with its own connections to the database, as another machine would have. */
 async function start(options: Partial<SyncServerOptions> = {}) {
-  const store = createPostgresStore({ connectionString: database.url });
+  const store = createPostgresStore({ connectionString: asRole(database.url, "lockstep_sync") });
   stores.push(store);
   const server = await startSyncServer({ port: 0, verifier, store, ...options });
   servers.push(server);
@@ -72,7 +78,7 @@ async function spawnServer(entry: string, env: Record<string, string>): Promise<
       SYNC_PORT: "0",
       SYNC_METRICS_PORT: "0",
       ROOM_TOKEN_PUBLIC_KEYS: keys.env,
-      DATABASE_URL: database.url,
+      DATABASE_URL: asRole(database.url, "lockstep_sync"),
       ...env,
     },
     stdio: ["ignore", "pipe", "inherit"],
@@ -196,6 +202,11 @@ describe("the write path", () => {
     await sql.query("DELETE FROM documents WHERE id = $1", [docId]);
     client.doc.getText("content").insert(0, "y");
     expect(await client.closed).toMatchObject({ code: CloseCode.RoomNotFound });
+    // Coming back, with a token that's still good, doesn't bring it back either.
+    expect(await connect(servers.at(-1)?.port as number).closed).toEqual({
+      code: CloseCode.RoomNotFound,
+      reason: "no such document",
+    });
     expect((await sql.query("SELECT 1 FROM documents WHERE id = $1", [docId])).rows).toEqual([]);
   });
 

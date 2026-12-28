@@ -25,6 +25,18 @@ export async function createTestDatabase(
   return { url: url.href, drop: () => admin(baseUrl, `DROP DATABASE ${name} WITH (FORCE)`) };
 }
 
+/** The same database, with only what one service's role may do (migration 0004). */
+export function asRole(url: string, role: "lockstep_web" | "lockstep_sync"): string {
+  const limited = new URL(url);
+  limited.searchParams.set("options", `-c role=${role}`);
+  return limited.href;
+}
+
+/** Adds an empty document that no project owns, as the sync server's tests need. */
+export function addTestDocument(url: string, docId: string): Promise<void> {
+  return admin(url, "INSERT INTO documents (id) VALUES ($1)", [docId]);
+}
+
 /**
  * Replaces the database of this name with an empty one, and returns its URL.
  * For a suite whose servers may be killed before they could drop their own.
@@ -35,16 +47,28 @@ export async function recreateTestDatabase(
 ): Promise<string> {
   await admin(baseUrl, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
   await admin(baseUrl, `CREATE DATABASE ${name}`);
+  return testDatabaseUrl(name, baseUrl);
+}
+
+/** Where `recreateTestDatabase` puts it. */
+export function testDatabaseUrl(
+  name: "lockstep_e2e",
+  baseUrl: string = process.env.DATABASE_URL ?? DEFAULT_URL,
+): string {
   const url = new URL(baseUrl);
   url.pathname = `/${name}`;
   return url.href;
 }
 
-async function admin(connectionString: string, statement: string): Promise<void> {
+async function admin(
+  connectionString: string,
+  statement: string,
+  values?: unknown[],
+): Promise<void> {
   const client = new pg.Client({ connectionString, connectionTimeoutMillis: 5_000 });
   await client.connect();
   try {
-    await client.query(statement);
+    await client.query(statement, values);
   } finally {
     await client.end();
   }

@@ -5,13 +5,15 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { migrateDatabase } from "@lockstep/db";
-import { recreateTestDatabase } from "@lockstep/db/testing";
+import { asRole, recreateTestDatabase } from "@lockstep/db/testing";
 
 const web = join(import.meta.dirname, "..", "..", "apps", "web");
 const next = createRequire(join(web, "package.json")).resolve("next/dist/bin/next");
 
-const DATABASE_URL = await recreateTestDatabase("lockstep_e2e");
-await migrateDatabase(DATABASE_URL);
+const database = await recreateTestDatabase("lockstep_e2e");
+await migrateDatabase(database);
+// The app gets only what its role may do.
+const DATABASE_URL = asRole(database, "lockstep_web");
 
 function run(...args: string[]): Promise<number> {
   const child = spawn(process.execPath, args, {

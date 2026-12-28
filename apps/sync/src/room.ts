@@ -11,7 +11,7 @@ import { AckLedger } from "./acks.ts";
 import { CompactionQueue, Compactor } from "./compactor.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import { noopPersistenceMetrics, type PersistenceMetrics } from "./metrics.ts";
-import { DamagedDocumentError, restore } from "./restore.ts";
+import { DamagedDocumentError, restore, UnknownDocumentError } from "./restore.ts";
 import { type LostReason, RoomWriter } from "./writer.ts";
 
 /** What a room needs from a connection: somewhere to send frames. */
@@ -374,6 +374,7 @@ export class RoomRegistry {
     const startedAt = performance.now();
     try {
       const saved = await persistence.store.load(docId);
+      if (saved === undefined) throw new UnknownDocumentError();
       const rows = saved.updates.length;
       const bytes = saved.updates.reduce((n, u) => n + u.update.length, 0);
       const room = new Room(this.maxDocBytes, {
@@ -408,6 +409,9 @@ export class RoomRegistry {
       if (error instanceof DamagedDocumentError) {
         metrics.loadFailed(error.problem);
         log.error("room.damaged", { docId, seq: error.seq, problem: error.message });
+      } else if (error instanceof UnknownDocumentError) {
+        metrics.loadFailed("unknown");
+        log.info("room.unknown", { docId });
       } else {
         const { code, name } = error as { code?: string; name?: string };
         metrics.loadFailed("unavailable");

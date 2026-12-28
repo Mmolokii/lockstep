@@ -6,10 +6,14 @@ import { expect, type Page } from "@playwright/test";
 
 type Answer = "approve" | "deny";
 
-/** Goes to GitHub as a new person, and comes back with their answer. */
-export async function visitGitHub(page: Page, answer: Answer) {
+type Profile = ReturnType<typeof newPerson>;
+function newPerson() {
   const id = randomInt(1, 2 ** 31);
-  const profile = { id, login: `user-${id}`, name: `User ${id}` };
+  return { id, login: `user-${id}`, name: `User ${id}` };
+}
+
+/** Goes to GitHub, as a new person unless told who, and comes back with their answer. */
+export async function visitGitHub(page: Page, answer: Answer, profile = newPerson()) {
   /** Where GitHub sends the browser afterwards. */
   const callback = (authorizeUrl: string) => {
     const asked = new URL(authorizeUrl).searchParams;
@@ -51,8 +55,8 @@ export const signInButton = (page: Page) =>
 export const signOutButton = (page: Page) =>
   page.getByRole("button", { name: "Sign out", exact: true });
 
-export async function signIn(page: Page) {
-  const profile = await visitGitHub(page, "approve");
+export async function signIn(page: Page, as?: Profile) {
+  const profile = await visitGitHub(page, "approve", as);
   await expect(page.getByText(`Signed in as ${profile.name} (${profile.login})`)).toBeVisible();
   return profile;
 }

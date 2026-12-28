@@ -26,14 +26,34 @@ const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
 const time = (name: string) => timestamp(name, { withTimezone: true });
 const createdAt = () => time("created_at").notNull().defaultNow();
 
-export const documents = pgTable("documents", {
-  id: uuid().primaryKey(),
-  /** Sequence number of the newest row in `doc_updates`. Counts per document, so a gap means lost data. */
-  lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
-  /** Goes up each time a server takes the document over. A server holding an older epoch can't write. */
-  writerEpoch: bigint("writer_epoch", { mode: "number" }).notNull().default(0),
+export const projects = pgTable("projects", {
+  id: uuid().primaryKey().defaultRandom(),
+  name: text().notNull(),
   createdAt: createdAt(),
 });
+
+/** What a document holds: a project's file tree, or one file. */
+export const DOCUMENT_KINDS = ["tree", "file"] as const;
+export type DocumentKind = (typeof DOCUMENT_KINDS)[number];
+
+export const documents = pgTable(
+  "documents",
+  {
+    id: uuid().primaryKey(),
+    /** Empty only for documents from before projects. Nobody can open those (RFC 0003). */
+    projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    kind: text({ enum: DOCUMENT_KINDS }),
+    /** Sequence number of the newest row in `doc_updates`. Counts per document, so a gap means lost data. */
+    lastSeq: bigint("last_seq", { mode: "number" }).notNull().default(0),
+    /** Goes up each time a server takes the document over. A server holding an older epoch can't write. */
+    writerEpoch: bigint("writer_epoch", { mode: "number" }).notNull().default(0),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("documents_project_id_idx").on(t.projectId),
+    check("documents_kind", sql`${t.kind} IN ('tree', 'file')`),
+  ],
+);
 
 /** One row per flushed batch. */
 export const docUpdates = pgTable(
@@ -159,12 +179,6 @@ export const rateLimits = pgTable(
   },
   (t) => [index("rate_limits_reset_at_idx").on(t.resetAt)],
 );
-
-export const projects = pgTable("projects", {
-  id: uuid().primaryKey().defaultRandom(),
-  name: text().notNull(),
-  createdAt: createdAt(),
-});
 
 export const ROLES = ["owner", "editor", "viewer"] as const;
 export type Role = (typeof ROLES)[number];

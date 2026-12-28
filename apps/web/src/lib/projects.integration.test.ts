@@ -1,43 +1,26 @@
 import { randomUUID } from "node:crypto";
-import { migrateDatabase } from "@lockstep/db";
+import { createDatabase } from "@lockstep/db/client";
 import { listProjects } from "@lockstep/db/projects";
 import { projectMembers, projects, type Role, rateLimits } from "@lockstep/db/schema";
-import { createTestDatabase, type TestDatabase } from "@lockstep/db/testing";
 import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PATCH } from "../app/api/projects/[projectId]/route.ts";
 import { POST } from "../app/api/projects/route.ts";
-import { signInAs } from "../testing/sign-in.ts";
-import { getServer, type Server } from "./server.ts";
+import { type Person, request, startApp } from "../testing/app.ts";
+import type { Server } from "./server.ts";
 
-// The real routes, sessions and Postgres. Only GitHub is fake.
-const ORIGIN = "https://lockstep.example";
-let database: TestDatabase;
+let app: Awaited<ReturnType<typeof startApp>>;
 let server: Server;
-let ana: { cookie: string; id: string };
-let ben: { cookie: string; id: string };
+let ana: Person;
+let ben: Person;
 
 beforeAll(async () => {
-  database = await createTestDatabase();
-  await migrateDatabase(database.url);
-  vi.stubEnv("DATABASE_URL", database.url);
-  vi.stubEnv("BETTER_AUTH_URL", ORIGIN);
-  vi.stubEnv("BETTER_AUTH_SECRET", "s".repeat(32));
-  vi.stubEnv("GITHUB_CLIENT_ID", "id");
-  vi.stubEnv("GITHUB_CLIENT_SECRET", "secret");
-  server = getServer() as Server;
-  const person = async (id: number, login: string) => {
-    const cookie = await signInAs(server, { id, login, name: login });
-    return { cookie, id: (await server.auth.userFrom(new Headers({ cookie })))?.id as string };
-  };
-  ana = await person(1, "ana");
-  ben = await person(2, "ben");
+  app = await startApp();
+  server = app.server;
+  ana = await app.person(1, "ana");
+  ben = await app.person(2, "ben");
 });
-afterAll(async () => {
-  vi.unstubAllEnvs();
-  await server.close();
-  await database.drop();
-});
+afterAll(() => app.close());
 beforeEach(async () => {
   await server.db.delete(projects);
   await server.db.delete(rateLimits);
@@ -46,12 +29,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const request = (method: string, cookie: string, body: string, headers = {}) =>
-  new Request(`${ORIGIN}/api/projects`, {
-    method,
-    headers: { cookie, origin: ORIGIN, "content-type": "application/json", ...headers },
-    body,
-  });
 const create = (cookie: string, body: unknown = { name: "Notes" }, headers = {}) =>
   POST(request("POST", cookie, JSON.stringify(body), headers));
 const rename = (cookie: string, projectId: string, body: unknown = { name: "New" }) =>
@@ -143,14 +120,17 @@ describe("renaming a project", () => {
 it("answers 500 when the database fails, and keeps the values out of the log", async () => {
   const id = await created();
   const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
-  await server.db.execute("ALTER TABLE projects RENAME TO gone");
+  // Only the owner of a table may rename it.
+  const owner = createDatabase(app.databaseUrl);
+  await owner.db.execute("ALTER TABLE projects RENAME TO gone");
   try {
     const answer = await rename(ana.cookie, id, { name: "secret name" });
     expect(answer.status).toBe(500);
     expect(await answer.text()).not.toMatch(/select|secret/i);
     expect((await create(ana.cookie, { name: "secret name" })).status).toBe(500);
   } finally {
-    await server.db.execute("ALTER TABLE gone RENAME TO projects");
+    await owner.db.execute("ALTER TABLE gone RENAME TO projects");
+    await owner.close();
   }
   const logged = log.mock.calls.join("\n");
   expect(logged).toContain("42P01");

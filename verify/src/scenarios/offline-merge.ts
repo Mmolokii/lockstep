@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { Message } from "@lockstep/protocol";
 import * as Y from "yjs";
 import { type Client, converged, lastAck, letters, openClient, startServer } from "../harness.ts";
@@ -12,7 +11,7 @@ const EDITS = 6;
 export async function offlineMerge(ctx: ScenarioContext): Promise<Check[]> {
   const { random } = ctx;
   const server = await startServer(ctx);
-  const docId = randomUUID();
+  const docId = await server.newDocument();
   const a = openClient(ctx, server, docId, "A");
   const b = openClient(ctx, server, docId, "B");
   await Promise.all([a.synced(), b.synced()]);

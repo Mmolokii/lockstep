@@ -155,6 +155,7 @@ describe("structured logs (#40)", () => {
       msg: "connection.authenticated",
       userId: "user-1",
       role: "editor",
+      grantId: expect.any(String),
     });
 
     // And none of it carries what clients sent.

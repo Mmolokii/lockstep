@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import { type Client, converged, lastAck, letters, openClient, startServer } from "../harness.ts";
 import type { Check } from "../report.ts";
@@ -11,7 +10,7 @@ const AT = LINE.indexOf(";");
 /** #100: concurrent inserts at one position of one line converge, and are acknowledged. */
 export async function syncTwoClients(ctx: ScenarioContext): Promise<Check[]> {
   const server = await startServer(ctx);
-  const docId = randomUUID();
+  const docId = await server.newDocument();
   const a = openClient(ctx, server, docId, "A");
   const b = openClient(ctx, server, docId, "B");
   await Promise.all([a.synced(), b.synced()]);

@@ -7,7 +7,14 @@ const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
 const keys = generateKeyPair("k1");
 const NOW = 1_800_000_000;
 const verifier = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]), () => NOW);
-const claims = { sub: "u1", doc: DOC, role: "editor" as const, exp: NOW + 300, jti: "j1" };
+const claims = {
+  sub: "u1",
+  doc: DOC,
+  role: "editor" as const,
+  grant: "g1",
+  exp: NOW + 300,
+  jti: "j1",
+};
 
 const b64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 const reason = (token: string) => {
@@ -45,9 +52,16 @@ describe("room tokens", () => {
     expect(reason(`${head}.${mac}`)).toBe("unsupported-algorithm");
   });
 
+  it("rejects anything else signed with the same key", () => {
+    for (const typ of ["lockstep-ended+jwt", "jwt", undefined]) {
+      const head = `${b64({ alg: "EdDSA", typ, kid: "k1" })}.${b64(claims)}`;
+      expect(reason(`${head}.${signHead(head)}`)).toBe("wrong-type");
+    }
+  });
+
   it("rejects an unknown or missing key ID", () => {
     expect(reason(signRoomToken(claims, keys.privateKey, "k2"))).toBe("unknown-key");
-    const noKid = `${b64({ alg: "EdDSA" })}.${b64(claims)}.c2ln`;
+    const noKid = `${b64({ alg: "EdDSA", typ: "JWT" })}.${b64(claims)}.c2ln`;
     expect(reason(noKid)).toBe("unknown-key");
   });
 
@@ -70,6 +84,8 @@ describe("room tokens", () => {
       { ...claims, doc: 7 },
       { ...claims, jti: undefined },
       { ...claims, role: "owner" },
+      { ...claims, grant: undefined },
+      { ...claims, grant: "" },
       { ...claims, exp: "soon" },
       { ...claims, exp: 1.5 },
     ];
@@ -78,7 +94,7 @@ describe("room tokens", () => {
         "invalid-claims",
       );
     }
-    const notObject = `${b64({ alg: "EdDSA", kid: "k1" })}.${b64("x")}`;
+    const notObject = `${b64({ alg: "EdDSA", typ: "JWT", kid: "k1" })}.${b64("x")}`;
     expect(reason(`${notObject}.${signHead(notObject)}`)).toBe("invalid-claims");
   });
 
