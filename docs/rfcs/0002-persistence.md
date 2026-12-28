@@ -331,3 +331,5 @@ It's the simplest to load. But a 1 MB document would write 1 MB twice a second w
 
 - **ADR 0008,** revised and accepted (#68): log plus snapshots, `ack` after the write, and compaction that checks before it deletes.
 - **A new ADR** for the writer epoch checked on every write. ADR 0007 (M7) builds on it.
+
+> **Both recorded in #68:** [ADR 0008](../adr/0008-update-log-persistence-with-snapshots.md) and [ADR 0018](../adr/0018-check-a-writer-epoch-on-every-write.md).

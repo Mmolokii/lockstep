@@ -39,6 +39,6 @@ A router sends every connection for a room to the instance that owns it.
 ## Consequences
 
 - Memory cost: a room open on N instances uses N copies of its document. The load test (M7) must measure this.
-- The writer lease needs fencing, so a stalled former owner can't write after losing the lease.
+- The writer lease needs fencing, so a stalled former owner can't write after losing the lease. M4 built that part: every write checks the document's epoch ([ADR 0018](0018-check-a-writer-epoch-on-every-write.md)). M7 still has to decide who may claim a document.
 - Redis becomes a shared dependency. Its failure degrades cross-instance collaboration but must not drain the instances (see the System Overview reconciliation and the readiness ADR, M3).
 - When to switch to room affinity: if Redis traffic or duplicated memory dominates the load-test profile, revisit this decision with the measured numbers.
