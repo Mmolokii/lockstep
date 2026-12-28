@@ -23,7 +23,7 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0003](0003-use-yjs-as-the-crdt.md) | Use Yjs as the CRDT | Accepted |
 | [0004](0004-codemirror-6-over-monaco.md) | CodeMirror 6 over Monaco | Accepted |
 | [0005](0005-one-ydoc-per-file-plus-tree-doc.md) | One Y.Doc per file plus a tree doc | Accepted |
-| [0006](0006-room-token-auth-for-sockets.md) | Room-token auth for sockets | Proposed |
+| [0006](0006-room-token-auth-for-sockets.md) | Room-token auth for sockets | Accepted |
 | [0007](0007-redis-pubsub-fan-out-with-single-writer.md) | Redis pub/sub fan-out with a single writer | Proposed |
 | [0008](0008-update-log-persistence-with-snapshots.md) | Update-log persistence with snapshots; `ack` after the write | Accepted |
 | [0009](0009-route-bundle-budgets.md) | Budget what each route downloads | Accepted |
@@ -31,7 +31,7 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0012](0012-readiness-ignores-shared-dependencies.md) | Readiness ignores shared dependencies; false only while draining | Accepted |
 | [0013](0013-one-websocket-per-room.md) | One WebSocket per room (protocol v1) | Accepted |
 | [0014](0014-ack-covers-durable-state.md) | `ack` only once the acknowledged state is durable | Accepted |
-| [0015](0015-room-tokens-jws-eddsa.md) | Room tokens: JWS compact, EdDSA, verified with `node:crypto` | Accepted (M3–M4; RFC 0003 may supersede) |
+| [0015](0015-room-tokens-jws-eddsa.md) | Room tokens: JWS compact, EdDSA, verified with `node:crypto` | Accepted |
 | [0016](0016-repair-out-of-order-delivery-with-state-vectors.md) | Every path that can reorder Yjs updates ends with a state-vector exchange | Accepted |
 | [0017](0017-synced-covers-deletes-with-a-ping-fence.md) | "Synced" counts local updates; deletes wait for a ping fence | Accepted |
 | [0018](0018-check-a-writer-epoch-on-every-write.md) | A writer epoch, checked on every write to a document | Accepted |

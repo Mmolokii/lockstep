@@ -88,7 +88,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
 | `packages/sync-client` | Browser side of the protocol: handshake, ack-driven status and pending count ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)) |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |
-| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. The sync server's SQL is in `src/store.ts` (`@lockstep/db/store`); `web` uses `src/client.ts`. Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
+| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. The sync server's SQL is in `src/store.ts` (`@lockstep/db/store`); `web` uses `src/client.ts`. Tests that need a database use `createTestDatabase` from `@lockstep/db/testing`, and `asRole` to run with only what `lockstep_web` or `lockstep_sync` may do. A new table needs its own `GRANT`s |
 | `packages/crdt-lab` | Toy CRDT and convergence harness (never imported by the app) |
 | `verify/` | Verification CLI |
 | `infra/` | Docker Compose, Prometheus, Grafana |
@@ -109,7 +109,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 | Pending work names an open issue | `check-registry`, `check-contract`, `check-budgets` |
 | Bundles stay within budget: per route (what a page downloads) and in total | `e2e/tests/budgets.spec.ts` (Chromium), `check-budgets` ([ADR 0009](docs/adr/0009-route-bundle-budgets.md)) |
 | Migrations are expand-only, and merged ones never change | `check-migrations` (CI and the deploy gate); the migrator refuses a changed or skipped one |
-| Every route that changes something is made by `change` or `changeProject`, which check origin, session, rate limit, input and role | `apps/web/src/lib/routes.test.ts` |
+| Every route that changes something is made by `change`, `changeProject` or `changeDocument`, which check origin, session, rate limit, input and role | `apps/web/src/lib/routes.test.ts` |
 | Every schema change has a migration | `packages/db/src/schema.test.ts` |
 | Actions pinned to SHAs; no untrusted data interpolated into `run:`; least-privilege permissions | `scripts/workflows.test.mjs` |
 | CI and local run the same steps | `ci:local` parses `ci.yml` |

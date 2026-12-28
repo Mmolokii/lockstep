@@ -79,7 +79,7 @@ ON CONFLICT (id) DO UPDATE SET writer_epoch = documents.writer_epoch + 1
 RETURNING writer_epoch, last_seq;
 ```
 
-Any server holding an older epoch can no longer write. This also creates the document on first use, which suits M4's anonymous rooms. From M5 the token endpoint creates documents, and loading an unknown one closes with 4404.
+Any server holding an older epoch can no longer write. This also creates the document on first use, which suits M4's anonymous rooms. **Changed in M5 (#72):** only `web` creates documents, so this is now a plain `UPDATE`, and loading an unknown one closes with 4404.
 
 ### Load path
 

@@ -123,6 +123,8 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 - **#69**: [RFC 0003](docs/rfcs/0003-auth-and-access.md), auth, access and the threat model, accepted. Checking the earlier plan against the code found three gaps: a revoked token could reconnect, a socket outlived its token, and `web` can't reach Redis. The RFC closes all three
 - **#70**: sign in and out with GitHub (better-auth), with sessions in Postgres. GitHub's token, email and IP addresses aren't stored, and a database check refuses them. Signing out deletes shared documents from the browser, after a warning if any may have unsaved edits
 - **#71**: create, list, open and rename projects. One table says what each role may do, and one wrapper checks every request that changes something. A project you aren't in looks the same as one that doesn't exist
+- **Checked by hand (2026-12-28):** signing in and out with the real GitHub, in Chromium and in Safari, on this machine. Playwright's WebKit can't make the trip back from GitHub, so Safari was the gap. No GitHub token, real email or IP address was stored, and signing out deleted the session. The cookie's `Secure` flag needs a real HTTPS site, so it's still only covered by tests
+- **#72, #73, #149**: room tokens for project members. `web` signs a five-minute token for one document, in the role the document's own project gives; the sync server checks it with only the public key. Anonymous tokens are gone, so `/scratch?doc=` links from before this answer 404. The sync server no longer creates documents, so a deleted one can't come back. Each service has its own database role, and the sync server's can't read accounts or sessions. [ADR 0006](docs/adr/0006-room-token-auth-for-sockets.md) accepted
 
 ## Known issues
 
