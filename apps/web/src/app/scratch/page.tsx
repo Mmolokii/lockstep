@@ -33,7 +33,7 @@ export default async function ScratchPage({ searchParams }: Props) {
       findDocumentAccess(server.db, { docId: doc, userId: user.id }),
     );
     if (access === undefined || !can(access.role, "project.read")) notFound();
-    room = { docId: doc, syncUrl };
+    room = { docId: doc, syncUrl, readOnly: !can(access.role, "files.edit") };
   }
   return (
     <main className="mx-auto flex h-dvh max-w-5xl flex-col gap-3 px-4 py-6">
@@ -41,7 +41,9 @@ export default async function ScratchPage({ searchParams }: Props) {
       <p className="text-sm text-neutral-600 dark:text-neutral-400">
         {room === undefined
           ? "Saved in this browser only. Edits survive a reload and work offline."
-          : "Shared: everyone in the project edits the same document. Edits work offline and sync when you're back."}
+          : room.readOnly
+            ? "Shared: you can read this document as it changes, but not edit it."
+            : "Shared: everyone in the project edits the same document. Edits work offline and sync when you're back."}
         {room === undefined && syncUrl !== undefined && user === undefined && (
           <>
             {" "}

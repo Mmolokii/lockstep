@@ -47,10 +47,12 @@ describe("the database roles", () => {
       doc_snapshots: "",
       doc_updates: "",
       documents: "SELECT INSERT DELETE",
+      project_blocks: "SELECT INSERT DELETE",
       project_members: EVERYTHING,
       projects: EVERYTHING,
       rate_limits: EVERYTHING,
       sessions: EVERYTHING,
+      share_links: "SELECT INSERT DELETE",
       users: EVERYTHING,
       verifications: EVERYTHING,
     });
@@ -62,10 +64,12 @@ describe("the database roles", () => {
       doc_snapshots: "SELECT INSERT DELETE",
       doc_updates: "SELECT INSERT DELETE",
       documents: "SELECT",
+      project_blocks: "",
       project_members: "",
       projects: "",
       rate_limits: "",
       sessions: "",
+      share_links: "",
       users: "",
       verifications: "",
     });
@@ -78,6 +82,7 @@ describe("the database roles", () => {
     for (const attempt of [
       "SELECT token FROM sessions",
       "SELECT email FROM users",
+      "SELECT token_hash FROM share_links",
       "INSERT INTO project_members (project_id, user_id, role) VALUES (gen_random_uuid(), gen_random_uuid(), 'owner')",
       "INSERT INTO documents (id) VALUES (gen_random_uuid())",
       // Into a project the attacker is a member of.

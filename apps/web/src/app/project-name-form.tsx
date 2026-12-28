@@ -1,24 +1,22 @@
 "use client";
 
 import { type FormEvent, useId, useState } from "react";
-import { BUTTON, send } from "./api.ts";
+import { BUTTON, problem, send } from "./api.ts";
+import { useReady } from "./use-ready.ts";
 
 interface Props {
   /** Renames this project. Without it, creates one and opens it. */
   project?: { id: string; name: string };
 }
 
-const MESSAGES: Record<number, string> = {
+const MESSAGES = {
   400: "That name can't be used.",
-  401: "You've been signed out. Reload the page to sign in again.",
-  403: "Your role doesn't allow this any more.",
-  404: "This project doesn't exist, or you no longer have access.",
   409: "You already own as many projects as you can.",
-  429: "That's a lot of changes at once. Please wait a while and try again.",
 };
 
 export function ProjectNameForm({ project }: Props) {
   const input = useId();
+  const ready = useReady();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
@@ -36,9 +34,9 @@ export function ProjectNameForm({ project }: Props) {
         location.assign(`/projects/${id}`);
         return;
       }
-      setError(MESSAGES[response.status] ?? "That didn't work. Please try again.");
+      setError(problem(response.status, MESSAGES));
     } catch {
-      setError("The server can't be reached. Please try again.");
+      setError(problem());
     }
     setBusy(false);
   };
@@ -56,7 +54,7 @@ export function ProjectNameForm({ project }: Props) {
           autoComplete="off"
           className="rounded border border-neutral-300 bg-transparent px-3 py-1 dark:border-neutral-700"
         />
-        <button type="submit" className={BUTTON} disabled={busy}>
+        <button type="submit" className={BUTTON} disabled={busy || !ready}>
           {project ? "Rename" : "Create"}
         </button>
       </div>

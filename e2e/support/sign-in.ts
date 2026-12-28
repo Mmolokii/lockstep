@@ -12,8 +12,16 @@ function newPerson() {
   return { id, login: `user-${id}`, name: `User ${id}` };
 }
 
-/** Goes to GitHub, as a new person unless told who, and comes back with their answer. */
-export async function visitGitHub(page: Page, answer: Answer, profile = newPerson()) {
+/**
+ * Goes to GitHub, as a new person unless told who, and comes back with their
+ * answer. Starts on the home page, or on the page that's open with `from: "here"`.
+ */
+export async function visitGitHub(
+  page: Page,
+  answer: Answer,
+  profile = newPerson(),
+  from: "home" | "here" = "home",
+) {
   /** Where GitHub sends the browser afterwards. */
   const callback = (authorizeUrl: string) => {
     const asked = new URL(authorizeUrl).searchParams;
@@ -37,6 +45,9 @@ export async function visitGitHub(page: Page, answer: Answer, profile = newPerso
     const body = (await response.json()) as { url: string };
     return route.fulfill({ response, json: { ...body, url: callback(body.url) } });
   });
+  await page.route("**/api/auth/callback/github?*", (route) =>
+    route.continue({ headers: { ...route.request().headers(), "x-forwarded-for": address } }),
+  );
   await page.route("https://github.com/login/oauth/authorize?*", (route) =>
     route.fulfill({
       contentType: "text/html",
@@ -44,7 +55,7 @@ export async function visitGitHub(page: Page, answer: Answer, profile = newPerso
     }),
   );
 
-  await page.goto("/");
+  if (from === "home") await page.goto("/");
   await signInButton(page).click();
   if (!webkit) await page.getByRole("link", { name: "Continue" }).click();
   return profile;

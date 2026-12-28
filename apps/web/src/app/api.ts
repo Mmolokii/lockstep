@@ -1,6 +1,6 @@
 /** Sends a change to one of our routes, which accept only JSON. */
 export function send(
-  method: "POST" | "PATCH" | "PUT",
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
   path: string,
   body: object,
 ): Promise<Response> {
@@ -9,6 +9,19 @@ export function send(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+const PROBLEMS: Record<number, string> = {
+  401: "You've been signed out. Reload the page to sign in again.",
+  403: "Your role doesn't allow this any more.",
+  404: "This project doesn't exist, or you no longer have access.",
+  429: "That's a lot of changes at once. Please wait a while and try again.",
+};
+
+/** What to tell someone when a change was refused, or never answered. */
+export function problem(status?: number, special: Record<number, string> = {}): string {
+  if (status === undefined) return "The server can't be reached. Please try again.";
+  return special[status] ?? PROBLEMS[status] ?? "That didn't work. Please try again.";
 }
 
 export const BUTTON =

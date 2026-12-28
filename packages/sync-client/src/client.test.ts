@@ -557,6 +557,55 @@ describe("viewers", () => {
     expect(h.client.state).toMatchObject({ status: "syncing", pending: 1 });
   });
 
+  /** The server holds "abc" with "b" deleted. Returns that, and a copy as IndexedDB would have it. */
+  function stored() {
+    const theirs = new Y.Doc();
+    theirs.getText("t").insert(0, "abc");
+    theirs.getText("t").delete(1, 1);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(theirs));
+    return { theirs, doc };
+  }
+
+  it("is synced after reopening a document it has a copy of", async () => {
+    const { theirs, doc } = stored();
+    const h = setup({ doc });
+    Y.applyUpdate(h.server, Y.encodeStateAsUpdate(theirs));
+    await handshake(h, Role.Viewer);
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
+  it.each([
+    ["an insert", (t: Y.Text) => t.insert(0, "x")],
+    ["a delete", (t: Y.Text) => t.delete(0, 1)],
+  ])("still counts %s the server never got, from before it became a viewer", async (_, edit) => {
+    const { theirs, doc } = stored();
+    edit(doc.getText("t"));
+    const h = setup({ doc });
+    Y.applyUpdate(h.server, Y.encodeStateAsUpdate(theirs));
+    await handshake(h, Role.Viewer);
+    expect(h.client.state).toMatchObject({ status: "syncing", pending: 1 });
+  });
+
+  it("doesn't count edits that reach it through another tab first, once the server sends them", async () => {
+    const { theirs, doc } = stored();
+    const h = setup({ doc });
+    Y.applyUpdate(h.server, Y.encodeStateAsUpdate(theirs));
+    const s = await handshake(h, Role.Viewer);
+    const updates: Uint8Array[] = [];
+    theirs.on("update", (u: Uint8Array) => updates.push(u));
+    theirs.getText("t").insert(0, "new");
+    theirs.getText("t").delete(3, 2);
+    theirs.getText("t").delete(0, 1);
+    // The other tab merged them; the server sends them one by one.
+    Y.applyUpdate(doc, Y.mergeUpdates(updates), "another tab");
+    for (const update of updates) {
+      expect(h.client.state).toMatchObject({ status: "syncing", pending: 1 });
+      s.deliver({ type: "sync-update", update });
+    }
+    expect(h.client.state).toMatchObject({ status: "synced", pending: 0 });
+  });
+
   it("keeps stale offline edits out of a viewer's step 2", async () => {
     const doc = new Y.Doc();
     doc.getText("t").insert(0, "stale");

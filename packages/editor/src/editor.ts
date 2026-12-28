@@ -34,6 +34,8 @@ export interface EditorOptions {
   readonly theme?: Theme;
   /** Yjs awareness for remote cursors (arrives with the sync client in M3). */
   readonly awareness?: unknown;
+  /** Refuses local edits. The text can still be selected, copied and searched. */
+  readonly readOnly?: boolean;
   /** Accessible name for the editing surface, e.g. the file name. */
   readonly label?: string;
 }
@@ -43,6 +45,7 @@ export interface Editor {
   /** Undo history scoped to this client's own edits, never a collaborator's. */
   readonly undoManager: Y.UndoManager;
   setTheme(theme: Theme): void;
+  setReadOnly(readOnly: boolean): void;
   /**
    * Switches highlighting for a new file name. Resolves when the grammar has
    * loaded; rejects if it can't load, leaving the current highlighting.
@@ -64,6 +67,8 @@ const themeExtension = (theme: Theme): Extension =>
  */
 export function createEditor(options: EditorOptions): Editor {
   const { parent, ytext, filename, theme = "light", awareness, label } = options;
+  const { readOnly = false } = options;
+  const readOnlySlot = new Compartment();
   const languageSlot = new Compartment();
   const themeSlot = new Compartment();
   // Y.UndoManager tracks the `null` origin by default, which would let undo
@@ -91,6 +96,7 @@ export function createEditor(options: EditorOptions): Editor {
         keymap.of([...yUndoManagerKeymap, ...searchKeymap, ...defaultKeymap, indentWithTab]),
         EditorView.contentAttributes.of({ "aria-label": label ?? filename ?? "Code editor" }),
         yCollab(ytext, awareness ?? null, { undoManager }),
+        readOnlySlot.of(EditorState.readOnly.of(readOnly)),
         languageSlot.of([]),
         themeSlot.of(themeExtension(theme)),
       ],
@@ -115,6 +121,12 @@ export function createEditor(options: EditorOptions): Editor {
     undoManager,
     setTheme: (next) => {
       view.dispatch({ effects: themeSlot.reconfigure(themeExtension(next)) });
+    },
+    setReadOnly: (next) => {
+      // Safe to repeat, even from a listener on the shared text: that runs while
+      // the editor is updating, when dispatching would break its link to the text.
+      if (view.state.readOnly === next) return;
+      view.dispatch({ effects: readOnlySlot.reconfigure(EditorState.readOnly.of(next)) });
     },
     setFilename,
     destroy: () => {
