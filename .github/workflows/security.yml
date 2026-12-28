@@ -59,7 +59,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
+      DATABASE_URL: postgres://lockstep:lockstep@127.0.0.1:5432/lockstep
+      REDIS_URL: redis://127.0.0.1:6379
       GITHUB_TOKEN: ${{ github.token }}
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: lockstep
+          POSTGRES_PASSWORD: lockstep
+          POSTGRES_DB: lockstep
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lockstep -d lockstep"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -76,10 +95,8 @@ jobs:
       - name: pnpm audit (fail on high or critical)
         run: pnpm audit --audit-level high
 
-      # Pending until #103. check-registry fails CI if #103 closes while this
-      # scenario is still pending, so --allow-pending can't become permanent.
       - name: Raw-message authorisation (viewer edit closes with 4403)
-        run: pnpm verify viewer-rejected --allow-pending
+        run: pnpm verify viewer-rejected
 
       - name: Scenario registry
         run: pnpm verify check-registry

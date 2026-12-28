@@ -1,4 +1,4 @@
-// Saving and loading against real Postgres (#60, #61, #62, #63, #64, #67, RFC 0002). Needs `pnpm infra:up`.
+// Saving and loading against real Postgres (#60, #61, #62, #63, #64, #67, #74, RFC 0002). Needs `pnpm infra:up`.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -128,6 +128,33 @@ async function saved(): Promise<string> {
 }
 
 describe("the write path", () => {
+  it("stores nothing a viewer sends (#74)", async () => {
+    const port = await start({ flushIntervalMs: 20 });
+    const editor = await join(port);
+    editor.doc.getText("content").insert(0, "read only");
+    await editor.waitUntilSynced();
+    const before = await rows();
+    const mine = new Y.Doc();
+    Y.applyUpdate(mine, Y.encodeStateAsUpdate(editor.doc));
+    const known = Y.encodeStateVector(mine);
+    mine.getText("content").delete(0, 5);
+    const deletion = Y.encodeStateAsUpdate(mine, known);
+    mine.getText("content").insert(0, "hacked ");
+    for (const update of [deletion, Y.encodeStateAsUpdate(mine)]) {
+      for (const type of ["sync-update", "sync-step2"] as const) {
+        const viewer = connectClient({ port, docId, token: tokenFor(keys, docId, "viewer") });
+        await viewer.handshake;
+        viewer.send({ type, update });
+        expect((await viewer.closed).code).toBe(CloseCode.Forbidden);
+      }
+    }
+    // An edit after the attacks: once it's stored, anything saved before it would be too.
+    editor.doc.getText("content").insert(9, "!");
+    await editor.waitUntilSynced();
+    expect(await rows()).toHaveLength(before.length + 1);
+    expect(await saved()).toBe("read only!");
+  });
+
   it("stores edits within the interval, many edits to one row", async () => {
     const interval = 300;
     const client = await join(await start({ flushIntervalMs: interval }));
