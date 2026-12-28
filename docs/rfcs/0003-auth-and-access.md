@@ -73,12 +73,16 @@ better-auth 1.7 with GitHub as the only method, and sessions in Postgres. I ran 
 | IP address and user agent | Stored with each session | **Not stored** |
 | Session cache in a cookie | Off | Keep off. With it, a deleted session would still work for a while |
 | Email and password | Off | Keep off |
+| Email address | Stored | **Not asked for.** better-auth needs one, so it gets a made-up one from the GitHub ID that can't receive mail |
+| Renewing the session | Once a day | Off. A session ends 7 days after signing in |
+| Matching accounts by email | On | **Off.** One GitHub account is one user, so a reused email address can't open someone else's account |
+| Other routes, such as editing a profile | Reachable | **404.** Only starting a sign-in, GitHub's callback and signing out are |
 
-Dropping the token and the IP address uses better-auth's `databaseHooks`. I checked that both work, including on a second sign-in.
+Dropping the token and the IP address uses better-auth's `databaseHooks`. The tables also have a `CHECK` that those columns stay empty, so a mistake makes sign-in fail instead of storing them.
 
 The session token is in the database as it is, not hashed. The cookie also needs an HMAC made with `BETTER_AUTH_SECRET`, so a stolen database copy alone can't be used to sign in.
 
-**Scopes:** `read:user` and `user:email`, the default. Lockstep never asks for access to repositories.
+**Scopes:** none. Lockstep reads only what's public on a GitHub profile: the ID, username, name and picture address. (This RFC first planned `read:user` and `user:email`; #70 found that neither is needed.)
 
 **Keep it patched.** Better Auth had [a security release with 12 advisories in November 2026](https://vercel.com/kb/bulletin/better-auth-november-2026-security-release), fixed in 1.7.16. Lockstep uses no plugins, which keeps the exposed surface small. `pnpm audit` and Dependabot already run on every PR.
 
@@ -225,7 +229,7 @@ A test lists the route files and fails for one that doesn't use it.
 | Room tokens | 120 a minute per user |
 | Joining by link | 10 a minute per user |
 | Creating projects, links and documents | 60 an hour per user |
-| Sign-in | better-auth's own, stored in Postgres |
+| Sign-in | better-auth's own (3 every 10 seconds per IP address), counted in Postgres. The address is stored only as an HMAC |
 
 **Size limits:** 20 projects per owner, 200 documents per project. All these numbers are design choices, not measurements.
 

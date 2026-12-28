@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { migrateDatabase } from "@lockstep/db";
 import { createDatabase, type DatabaseClient } from "@lockstep/db/client";
 import { accounts, rateLimits, sessions, users, verifications } from "@lockstep/db/schema";
@@ -282,5 +283,28 @@ it("answers 404 for the parts of better-auth that Lockstep doesn't use", async (
   ] as const) {
     const response = await browser.request(method, path, method === "POST" ? {} : undefined);
     expect([path, response.status]).toEqual([path, 404]);
+  }
+});
+
+it("says what went wrong when the database fails, without the values involved", async () => {
+  const browser = new Browser();
+  await browser.signIn(ANA);
+  const [session] = await client.db.select().from(sessions);
+  const state = (await browser.start()).searchParams.get("state") ?? "";
+  await client.db.execute("ALTER TABLE sessions RENAME TO gone");
+  try {
+    const query = new URLSearchParams({ code: codeFor(ANA), state });
+    expect((await browser.request("GET", `/callback/github?${query}`)).status).toBe(500);
+    const error = await browser.user().catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    // Next prints what a page throws, with its causes.
+    logged.push(inspect(error, { depth: 10 }));
+  } finally {
+    await client.db.execute("ALTER TABLE gone RENAME TO sessions");
+  }
+  // 42P01: no such table.
+  expect(logged.join("\n")).toContain("42P01");
+  for (const secret of [session?.token ?? "", "params:", FAKE_TOKEN_PREFIX]) {
+    expect(logged.join("\n")).not.toContain(secret);
   }
 });

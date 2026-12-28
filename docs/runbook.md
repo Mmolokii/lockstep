@@ -65,6 +65,38 @@ Open http://127.0.0.1:3000/scratch, press **New shared document**, and open that
 - **Room not found** or **Sync error** in the header usually means the two servers have different keys: rerun `pnpm keys:dev --force` and restart both.
 - If the page says shared rooms are off, `LOCKSTEP_ANONYMOUS_TOKENS=1` isn't set for the web server.
 
+## Sign in with GitHub locally
+
+Sign-in is off, and the button hidden, until these settings are in `.env`. With only some of them, the page fails and the server log names what's missing.
+
+1. On GitHub, open **Settings → Developer settings → OAuth Apps → New OAuth App**. Homepage URL: `http://127.0.0.1:3000`. Callback URL: `http://127.0.0.1:3000/api/auth/callback/github`.
+2. Add to `.env`: `BETTER_AUTH_URL=http://127.0.0.1:3000`, and the app's `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+3. Add `BETTER_AUTH_SECRET`, a random value from:
+
+```bash
+openssl rand -base64 32
+```
+
+4. Start Postgres, create the tables, and start the web app:
+
+```bash
+pnpm infra:up
+```
+
+```bash
+pnpm --filter @lockstep/db migrate
+```
+
+```bash
+pnpm --filter @lockstep/web build && pnpm --filter @lockstep/web start
+```
+
+Open http://127.0.0.1:3000, not `localhost`: to a browser they're different sites, and the cookie belongs to one.
+
+- **Sign everyone out:** change `BETTER_AUTH_SECRET` and restart. Every cookie stops working.
+- **Sign one person out:** `DELETE FROM sessions WHERE user_id = '<id>'`. It works on their next request.
+- **"Signing in didn't work"**: look for `auth:` in the web server's log. It has error names and codes, never tokens.
+
 ## Run the sync server's production image · _implemented (#47)_
 
 [apps/sync/Dockerfile](../apps/sync/Dockerfile) holds the esbuild bundle on Node 24 Alpine and runs as uid 1000. Compose starts it only on request, because it uses the same port (4444) as the dev server. It needs the public keys that `pnpm keys:dev` writes to `.env`, and a migrated database (`pnpm --filter @lockstep/db migrate`):

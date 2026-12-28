@@ -38,7 +38,7 @@ pnpm verify doctor
 | Property tests, deep run | `CONVERGENCE_RUNS=10000 pnpm test:property` |
 | Fuzz tests, deep run | `FUZZ_RUNS=20000 pnpm test:fuzz` |
 | Integration tests (needs `pnpm infra:up`) | `pnpm test:integration` |
-| End-to-end tests (first run: `pnpm --filter @lockstep/e2e exec playwright install`) | `pnpm test:e2e` |
+| End-to-end tests (needs `pnpm infra:up`; first run: `pnpm --filter @lockstep/e2e exec playwright install`) | `pnpm test:e2e` |
 | Web app, dev server | `pnpm --filter @lockstep/web dev` |
 | Build | `pnpm build` |
 | Pipeline contract | `pnpm check:contract` |
@@ -82,13 +82,13 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 
 | Path | What |
 |---|---|
-| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts` |
+| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts`; GitHub sign-in in `src/lib/auth.ts` ([RFC 0003](docs/rfcs/0003-auth-and-access.md)) |
 | `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation, batched saves with acks after the commit ([RFC 0002](docs/rfcs/0002-persistence.md)). Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
-| `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build |
+| `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build, with a database of its own (`lockstep_e2e`) and a fake GitHub (`support/web.ts`). Needs `pnpm infra:up` |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |
 | `packages/sync-client` | Browser side of the protocol: handshake, ack-driven status and pending count ([ADR 0017](docs/adr/0017-synced-covers-deletes-with-a-ping-fence.md)) |
 | `packages/editor` | CodeMirror 6 bound to a Y.Text: languages (lazy), themes, keyboard map |
-| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. The sync server's SQL is in `src/store.ts` (`@lockstep/db/store`). Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
+| `packages/db` | Postgres schema (Drizzle), migrations and the migrator. The sync server's SQL is in `src/store.ts` (`@lockstep/db/store`); `web` uses `src/client.ts`. Tests that need a database use `createTestDatabase` from `@lockstep/db/testing` |
 | `packages/crdt-lab` | Toy CRDT and convergence harness (never imported by the app) |
 | `verify/` | Verification CLI |
 | `infra/` | Docker Compose, Prometheus, Grafana |

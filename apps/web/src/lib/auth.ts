@@ -91,6 +91,8 @@ export function createAuth(config: AuthConfig): Auth {
     }),
     telemetry: { enabled: false },
     logger: { level: "warn", log },
+    // Otherwise better-auth prints unexpected errors whole, past the logger above.
+    onAPIError: { throw: true },
     advanced: {
       database: { generateId: "uuid" },
       // Stated, because better-auth skips this check when NODE_ENV is "test".
@@ -152,10 +154,20 @@ export function createAuth(config: AuthConfig): Auth {
   return {
     async handle(request) {
       const { pathname } = new URL(request.url);
-      return ROUTES.has(`${request.method} ${pathname}`) ? auth.handler(request) : notFound();
+      if (!ROUTES.has(`${request.method} ${pathname}`)) return notFound();
+      try {
+        return await auth.handler(request);
+      } catch (error) {
+        log("error", "a request failed", error);
+        return Response.json({ error: "something went wrong" }, { status: 500 });
+      }
     },
     async userFrom(headers) {
-      const session = await auth.api.getSession({ headers });
+      const session = await auth.api.getSession({ headers }).catch((error) => {
+        log("error", "reading a session failed", error);
+        // Without the cause, because Next prints what a page throws.
+        throw new Error("reading a session failed");
+      });
       if (session === null) return undefined;
       const { id, name, githubLogin } = session.user as User;
       return { id, name, githubLogin };
