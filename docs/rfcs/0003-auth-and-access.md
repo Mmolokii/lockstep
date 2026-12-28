@@ -229,6 +229,7 @@ A test lists the route files and fails for one that doesn't use it.
 | Room tokens | 120 a minute per user |
 | Joining by link | 10 a minute per user |
 | Creating projects, links and documents | 60 an hour per user |
+| Renaming a project | 30 a minute per user |
 | Sign-in | better-auth's own (3 every 10 seconds per IP address), counted in Postgres. The address is stored only as an HMAC |
 
 **Size limits:** 20 projects per owner, 200 documents per project. All these numbers are design choices, not measurements.
@@ -348,7 +349,7 @@ BUILD_PROMPT chose better-auth. It passed the checks above with two settings cha
 |---|---|---|
 | Missing, expired, wrong-room, forged and wrong-`typ` tokens are refused | Real sockets | #73 |
 | A viewer can't change a character | Raw update and step 2 frames: 4403, and the state vector is unchanged | #74, #103 |
-| Every role and action | The roles table, against the real routes | #71 |
+| Every role and action | The whole roles table in one test; each route also tests every role as it's added | #71 onwards |
 | Revoked → closed within 1 s | Real `web` route, real sync server | #77 |
 | **An old token doesn't get back in** | Reconnect with the same token after 4403. Must fail with the grant check removed | #77 |
 | Lost notice → closed by the 60 s check | Block the endpoint, with a short interval | #77 |

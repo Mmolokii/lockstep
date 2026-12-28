@@ -15,6 +15,13 @@
       "when": 1798437040897,
       "tag": "0001_sign-in",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798444931140,
+      "tag": "0002_projects",
+      "breakpoints": true
     }
   ]
 }

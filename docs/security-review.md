@@ -16,6 +16,7 @@
 | Raw-message authorisation test (viewer → 4403) | ⏳ pending #103 | `pnpm verify viewer-rejected` |
 | GitHub sign-in: `HttpOnly`, `Secure`, `SameSite` cookies, sessions that can be deleted, no GitHub tokens or IP addresses stored | ✅ #70 | `apps/web/src/lib/auth.integration.test.ts` |
 | Signing out deletes shared documents from the browser | ✅ #70 | `e2e/tests/sign-in.spec.ts` |
+| Every changing route in `web` checks origin, JSON, session, rate limit, input and role | ✅ #71 | `apps/web/src/lib/change.ts`; `routes.test.ts` fails for a route that skips it |
 | Per-message authZ, room tokens, revocation | ⏳ M5 | ADR 0006, #72–#77 |
 | Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
 | STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |

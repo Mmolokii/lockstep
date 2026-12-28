@@ -1,9 +1,10 @@
-import { createDatabase } from "@lockstep/db/client";
-import { createRateLimiter } from "@lockstep/db/rate-limit";
+import type { Database } from "@lockstep/db/client";
+import type { RateLimiter } from "@lockstep/db/rate-limit";
 import { accounts, sessions, users, verifications } from "@lockstep/db/schema";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { type AuthConfig, authConfigFromEnv } from "./auth-config.ts";
+import type { AuthConfig } from "./auth-config.ts";
+import { logEvent, withoutValues } from "./log.ts";
 
 export interface User {
   readonly id: string;
@@ -16,7 +17,6 @@ export interface Auth {
   handle(request: Request): Promise<Response>;
   /** Who sent a request with these headers, if they're signed in. */
   userFrom(headers: Headers): Promise<User | undefined>;
-  close(): Promise<void>;
 }
 
 const BASE_PATH = "/api/auth";
@@ -45,28 +45,12 @@ async function gitHubUser(accessToken: string | undefined): Promise<GitHubProfil
   return response.ok ? ((await response.json()) as GitHubProfile) : null;
 }
 
-/**
- * An error's name and code, and those of its causes. Not its message: a failed
- * query's message lists its values, and those can be session tokens.
- */
-function errorCodes(error: unknown): string[] {
-  if (!(error instanceof Error)) return [];
-  const code = (error as { code?: unknown }).code;
-  const own = typeof code === "string" ? `${error.name} ${code}` : error.name;
-  return [own, ...errorCodes(error.cause)];
-}
-
 const notFound = () => Response.json({ error: "not found" }, { status: 404 });
 
 /** GitHub is the only way in, and sessions live in Postgres (RFC 0003). */
-export function createAuth(config: AuthConfig): Auth {
+export function createAuth(config: AuthConfig, db: Database, limit: RateLimiter): Auth {
   const log = (level: string, msg: string, ...details: unknown[]) =>
-    console[level === "error" ? "error" : "warn"](
-      JSON.stringify({ level, msg: `auth: ${msg}`, errors: details.flatMap(errorCodes) }),
-    );
-  const { db, close } = createDatabase(config.databaseUrl, (error) =>
-    log("warn", "an idle database connection failed", error),
-  );
+    logEvent(level === "error" ? "error" : "warn", `auth: ${msg}`, ...details);
 
   // GitHub's tokens are used once, during sign-in, and then dropped. The database
   // refuses them (schema.ts), so forgetting this would make sign-in fail.
@@ -137,7 +121,7 @@ export function createAuth(config: AuthConfig): Auth {
       enabled: true,
       window: 60,
       max: 60,
-      customStorage: { consume: createRateLimiter(db, config.secret) },
+      customStorage: { consume: limit },
     },
     databaseHooks: {
       account: { create: { before: withoutTokens }, update: { before: withoutTokens } },
@@ -163,26 +147,12 @@ export function createAuth(config: AuthConfig): Auth {
       }
     },
     async userFrom(headers) {
-      const session = await auth.api.getSession({ headers }).catch((error) => {
-        log("error", "reading a session failed", error);
-        // Without the cause, because Next prints what a page throws.
-        throw new Error("reading a session failed");
-      });
+      const session = await withoutValues("reading a session", () =>
+        auth.api.getSession({ headers }),
+      );
       if (session === null) return undefined;
       const { id, name, githubLogin } = session.user as User;
       return { id, name, githubLogin };
     },
-    close,
   };
-}
-
-let current: { auth: Auth | undefined } | undefined;
-
-/** This process's instance; undefined when sign-in is off. Read at run time, never while building. */
-export function getAuth(): Auth | undefined {
-  if (current === undefined) {
-    const config = authConfigFromEnv(process.env);
-    current = { auth: config && createAuth(config) };
-  }
-  return current.auth;
 }

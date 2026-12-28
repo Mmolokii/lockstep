@@ -1,59 +1,7 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { expect, type Page, test } from "@playwright/test";
 import { editor } from "../support/scratch.ts";
-
-// The real app and a real Postgres. GitHub's page is answered here, and its
-// API by apps/web/src/testing/fake-github.ts inside the server.
-
-type Answer = "approve" | "deny";
-
-/** Goes to GitHub as a new person, and comes back with their answer. */
-async function visitGitHub(page: Page, answer: Answer) {
-  const id = randomInt(1, 2 ** 31);
-  const profile = { id, login: `user-${id}`, name: `User ${id}` };
-  /** Where GitHub sends the browser afterwards. */
-  const callback = (authorizeUrl: string) => {
-    const asked = new URL(authorizeUrl).searchParams;
-    const back = new URL(asked.get("redirect_uri") ?? "");
-    back.searchParams.set("state", asked.get("state") ?? "");
-    if (answer === "deny") back.searchParams.set("error", "access_denied");
-    else back.searchParams.set("code", Buffer.from(JSON.stringify(profile)).toString("base64url"));
-    return back.href;
-  };
-
-  // Playwright 1.65.1's WebKit driver crashes ("Assertion error") when a redirect
-  // from another site meets Cross-Origin-Opener-Policy, whatever the app does. So
-  // WebKit goes straight to the callback, and only the others leave the site.
-  const webkit = page.context().browser()?.browserType().name() === "webkit";
-  // Sign-in is limited per address, and these tests share one.
-  const address = `198.18.${randomInt(256)}.${randomInt(256)}`;
-  await page.route("**/api/auth/sign-in/social", async (route) => {
-    const headers = { ...route.request().headers(), "x-forwarded-for": address };
-    if (!webkit) return route.continue({ headers });
-    const response = await route.fetch({ headers });
-    const body = (await response.json()) as { url: string };
-    return route.fulfill({ response, json: { ...body, url: callback(body.url) } });
-  });
-  await page.route("https://github.com/login/oauth/authorize?*", (route) =>
-    route.fulfill({
-      contentType: "text/html",
-      body: `<a href="${callback(route.request().url()).replaceAll("&", "&amp;")}">Continue</a>`,
-    }),
-  );
-
-  await page.goto("/");
-  await signInButton(page).click();
-  if (!webkit) await page.getByRole("link", { name: "Continue" }).click();
-  return profile;
-}
-
-const signInButton = (page: Page) => page.getByRole("button", { name: "Sign in with GitHub" });
-const signOutButton = (page: Page) => page.getByRole("button", { name: "Sign out", exact: true });
-
-async function signIn(page: Page) {
-  const profile = await visitGitHub(page, "approve");
-  await expect(page.getByText(`Signed in as ${profile.name} (${profile.login})`)).toBeVisible();
-}
+import { signIn, signInButton, signOutButton, visitGitHub } from "../support/sign-in.ts";
 
 const roomCopies = (page: Page) =>
   page.evaluate(
