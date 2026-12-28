@@ -809,7 +809,8 @@ describe("reconnection (#43)", () => {
     "stops when the token is refused (%s), keeping unsent edits, until connect()",
     async (refused) => {
       let answer: TokenAnswer = "ok";
-      const h = setup({ token: () => answer });
+      const token = vi.fn(() => answer);
+      const h = setup({ token });
       await handshake(h);
       answer = { refused };
       h.socket().serverClose(CloseCode.InvalidToken, "session too old");
@@ -826,7 +827,7 @@ describe("reconnection (#43)", () => {
       h.network.set(false);
       h.network.set(true);
       await flush();
-      expect(h.sockets).toHaveLength(1);
+      expect(token).toHaveBeenCalledTimes(2);
 
       answer = "ok";
       const s = await handshake(h);

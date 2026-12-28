@@ -157,7 +157,7 @@ This is what closes the first gap. A token names a grant, and an ended grant nev
 
 1. **Connecting:** verify the token, check that it's for this room, then check that its grant hasn't ended. If it has, close with the code for its reason. A document may still be loading when a notice arrives, so the check runs again when the socket enters the room.
 2. **Every message:** the role is checked as it is today. A viewer who sends an update, or a step 2 with content, is closed with 4403, and nothing is applied. This is already built (#33); #74 and #103 test it as an attacker would.
-3. **Once an hour:** close the socket with 4401 (`SYNC_MAX_SESSION_MS`, 1 hour, with up to 10% taken off at random so clients don't all reconnect together). The client fetches a new token and reconnects, and `web` checks the session and role again. The server waits while the room has unsaved edits, so an outage of Postgres doesn't cut people off.
+3. **Once an hour:** close the socket with 4401 (`SYNC_MAX_SESSION_MS`, 1 hour, with up to 10% taken off at random so clients don't all reconnect together). The client fetches a new token and reconnects, and `web` checks the session and role again. The server first saves what the room holds, so an outage of Postgres doesn't cut people off. It doesn't wait for edits made after that, or someone who never stops typing would never be checked. They stay pending in the browser and go out when it reconnects.
 4. **Unknown documents:** close with 4404. Loading no longer creates a document, so a deleted one can't come back.
 
 **Creating documents:** `PUT /api/projects/:id/documents/:docId`, for editors. The client picks the UUID, so a file can be created offline and registered later. Repeating the request is harmless. An ID that belongs to another project is refused (409). Naming another project's document in a file tree gives nothing, because the token endpoint uses the document's own project.
@@ -364,14 +364,14 @@ BUILD_PROMPT chose better-auth. It passed the checks above with two settings cha
 - **Database:** new tables and nullable columns only. Nothing is deployed yet, so no real documents lack a project. Local ones without a project can't be opened any more.
 - **Tokens:** `sync` and `web` change together, because `grant` is required and the anonymous endpoint goes away in the same step (#72, #149). `/scratch` stays as it is for one browser. "New shared document" there needs a sign-in, and creates a project with one file.
 - **The protocol version stays 1.** 4401 gains two reasons ("access changed" and "session too old") with the same client behaviour. #77 and #75 add them to `docs/protocol.md`.
-- **The sync client needs one change** (#75): today a failed token request always means "retry". A 404 has to mean "stop, access removed".
+- **The sync client needs one change** (#75): a failed token request used to mean "retry", always. Now a 404 means "stop, access removed", and a 401 "stop, signed out".
 - **Rollback:** going back to the previous version needs the anonymous endpoint, so it's only safe before real users arrive.
 
 **Order:** #70 → #71 → #72 with #149 and #73 → #74 with #103 → #75 → #76 → #77 → #78, #79 and #80. The staging environment (#81) and the preview-deploy spike (#82) need the hosting accounts from M3.5.
 
 ## Open questions
 
-1. **Is one hour right for re-authentication?** It bounds the damage of a stolen session, and costs each open tab one short reconnect. Look at it again with #75's measurements.
+1. **Is one hour right for re-authentication?** It bounds the damage of a stolen session, and costs each open tab one short reconnect. **Answered in #75: yes.** Over 492 reconnects to a local server with Postgres, the gap was 245 ms at the median and 504 ms at most (Apple M4, 20 clients, documents of 50 KB, tokens signed locally, so without a network or `web`). Up to 500 ms of it is the client's random wait; connecting and syncing took 10 ms at most. Typing carries on meanwhile.
 2. **Does the 60 s check keep Neon awake?** Yes, whenever anyone is connected. Proposal: check only while there are open sockets, so an idle system still sleeps. Watch the cost with #55.
 
 ## Decisions to record

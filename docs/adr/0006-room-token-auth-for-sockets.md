@@ -46,6 +46,6 @@ Changed since the first proposal: the `grant` claim is new, and `web` will tell 
 
 - Rotating keys has a [procedure](../runbook.md#rotate-room-token-signing-keys--implemented-72). Sync servers accept several public keys at once.
 - **Until #77, ending someone's access doesn't close sockets that are already open,** and a token they hold works for up to 5 more minutes. No page can remove a member yet.
-- **Until #75, a socket isn't checked again after it connects,** and the client treats a refused token as a reason to retry.
+- **A socket is checked again every hour** (#75): it's closed with 4401, and the client needs a new token. If `web` refuses one, the client stops and says why.
 - There's no replay list for `jti`. Someone who can steal a token within its 5 minutes can also use it first.
 - **How we'd know this was wrong:** the hourly re-authentication or the "access ended" notices (RFC 0003) turn out to cost more than looking up access in Postgres on every connection.

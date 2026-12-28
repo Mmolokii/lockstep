@@ -20,7 +20,8 @@
 | Room tokens: signed, five minutes, one document, one role, members only | ✅ #72, #73 | `rooms.integration.test.ts` (web and sync together); `server.integration.test.ts` (bad tokens over real sockets) |
 | Each service's database role can do only what it needs; `sync` can't read accounts or sessions | ✅ #72 | `packages/db/src/roles.integration.test.ts`. Deployments must use them ([runbook](runbook.md#database-roles)) |
 | Every message checked against the token's role; a viewer can't change a document | ✅ #74 | `viewer.property.test.ts` (random edits and broken frames), `storage.integration.test.ts` (nothing stored) |
-| Re-authentication, revocation | ⏳ M5 | ADR 0006, #75–#77 |
+| Access checked again every hour, even on an open socket | ✅ #75 | `connection.test.ts` ("the hourly check"); `restart.integration.test.ts` (typing through it) |
+| Ending access at once | ⏳ M5 | ADR 0006, #77 |
 | Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
 | STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |
 

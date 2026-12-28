@@ -178,7 +178,7 @@ Stable, and never renumbered. Defined in `packages/protocol/src/close-codes.ts`.
 | **1012** | ServiceRestart | Server draining (deploy or shutdown) | **Reconnect at once, with jitter** |
 | 1013 | TryAgainLater | Slow consumer: send buffer over its limit. Or the document couldn't be loaded, or took longer than `SYNC_LOAD_TIMEOUT_MS` | Reconnect with backoff |
 | **4400** | MalformedMessage | Decode error, text frame, server-only type, second `auth`, or bad update | **Don't reconnect; report a bug** |
-| 4401 | InvalidToken | Missing, expired or invalid token, auth timeout, or a message before `auth-ok` | Refresh the token, then reconnect |
+| 4401 | InvalidToken | Missing, expired or invalid token, auth timeout, or a message before `auth-ok`. Or "session too old": the socket was open for `SYNC_MAX_SESSION_MS` | Refresh the token, then reconnect |
 | **4403** | Forbidden | Wrong room for the token, a viewer edit, or revoked access | **Don't reconnect; show "access removed"** |
 | 4404 | RoomNotFound | Malformed `docId`, or no such room | Don't reconnect |
 | 4413 | TooLarge | Message or document over its limit | Don't reconnect; show an error |
@@ -193,7 +193,9 @@ Stable, and never renumbered. Defined in `packages/protocol/src/close-codes.ts`.
 - **The count resets only when a handshake completes** (the first `ack`), not when a socket opens. A server that accepts and then drops connections still sees growing gaps.
 - **1012:** reconnect within 1 s (uniform jitter). The count doesn't grow, because a drain isn't a failure.
 - **4429:** 5 s plus the jittered backoff, so a rate-limited client never comes straight back.
-- **4401:** the token callback runs on every attempt, so "refresh, then reconnect" is a plain retry with backoff. M5 adds refreshing before expiry.
+- **4401:** the token callback runs on every attempt, so "refresh, then reconnect" is a plain retry with backoff. A token's expiry matters only while connecting, so nothing has to be refreshed before it.
+- **"session too old" (#75):** every socket is closed with 4401 after an hour, less up to 10% at random, so that `web` checks the person's access again. The server first saves and acknowledges what the room holds, so in an outage it waits. Edits made meanwhile stay pending and go out in the next handshake.
+- **A refused token (#75):** if the token callback says that access was removed or the person is signed out, the client stops until `connect()`. Local edits stay pending.
 - **Stop:** 1000, 1009, 4400, 4403, 4404, 4413 and 4426 end the session, until the app calls `connect()` again. So does a malformed frame from the server, which the client closes with 4400.
 - **Everything else** (1006, 1013, unknown codes, a failed token fetch) backs off.
 - **Browser network events:** on `offline` the client closes its socket (1000, "network offline"), cancels any retry, and waits. On `online` it reconnects at once with the count reset. `navigator.onLine === false` is reliable; `true` only means some network exists, so a dead connection on a live network is still found by close codes and heartbeats (#44).
@@ -210,6 +212,7 @@ The defaults are design choices, to be checked by the M7 load test. Enforcement 
 | Inbound rate (token bucket) | `SYNC_RATE_PER_SEC`, `SYNC_RATE_BURST` | 60/s, burst 300 | 4429 |
 | Auth deadline | `SYNC_AUTH_TIMEOUT_MS` | 5,000 ms | 4401 |
 | Slow consumer | `SYNC_MAX_BUFFERED_BYTES` | 8 MiB | 1013 |
+| Time before a new token is needed | `SYNC_MAX_SESSION_MS` | 1 hour, less up to 10% | 4401 |
 
 Edits are saved in batches ([RFC 0002](rfcs/0002-persistence.md)): `SYNC_FLUSH_INTERVAL_MS` (500 ms) after the first unsaved one, or at once when `SYNC_FLUSH_MAX_BYTES` (64 KiB) are waiting.
 

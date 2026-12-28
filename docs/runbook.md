@@ -61,6 +61,7 @@ Open http://127.0.0.1:3000, sign in, go to `/scratch` and press **New shared doc
 
 - **After changing `SYNC_PUBLIC_URL`, rebuild the web app.** The addresses a page may connect to (the CSP's `connect-src`) are fixed at build time.
 - **The header never gets past "Reconnecting":** usually the two servers have different keys, and the sync server logs `connection.auth_failed` with `bad-signature` or `unknown-key`. Run `pnpm keys:dev --force` and restart both.
+- **"Access removed" or "Signed out":** `web` refused a token, and the page has stopped trying. Reload once that's put right. Edits are still in the browser.
 - **"Room not found":** the document was deleted, or the two servers use different databases.
 - **A document from before projects** (a `/scratch?doc=` link made before M5) answers 404. Its rows are still in the database, but nobody can be given access to it.
 - **Two machines:** opening `http://<host-ip>:3000` no longer works, because signing in needs HTTPS except on `127.0.0.1`. An SSH tunnel for ports 3000 and 4444 should do (`ssh -L 3000:127.0.0.1:3000 -L 4444:127.0.0.1:4444 <host>`), so that each machine uses `127.0.0.1`. Not tried yet.
@@ -195,7 +196,7 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `connection.open` | info | — |
 | `connection.authenticated` | info | `userId`, `tokenId` (the token's `jti`), `role`, `grantId`, `traceId` if the client sent one |
 | `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-type`, `wrong-room`, … |
-| `connection.close` | info, or warn when the server closed it for anything but a drain | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
+| `connection.close` | info, or warn when the server closed it for anything but a drain or the hourly check ("session too old") | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
 | `connection.rejected` | info | `code` (4404: not a room path) |
 | `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
 | `upgrade.refused` | debug | `reason`: `draining` |
@@ -269,7 +270,7 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |
 | `lockstep_sync_rejects_total` | counter | `reason` | `malformed`, `unauthenticated`, `forbidden`, `room-not-found`, `too-large`, `unsupported-version`, `rate-limited`, `slow-consumer`, `room-unavailable` (the document couldn't be loaded), `awareness-rejected` (socket kept), `draining` (upgrade refused) |
 | `lockstep_sync_auth_failures_total` | counter | `reason` | The token check's reason, `wrong-room` or `timeout` |
-| `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. A client's own code outside Lockstep's and the standard ones is `other` |
+| `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. The hourly check closes with 4401 too, and isn't in `rejects_total`: watch `unauthenticated` there for bad tokens. A client's own code outside Lockstep's and the standard ones is `other` |
 | `lockstep_sync_event_loop_lag_{p50,p99,max}_seconds` | gauge | — | Event-loop delay since the **last scrape** (reset on each scrape, so run one scraper) |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_start_time_seconds` | gauge | — | Process health |
 
