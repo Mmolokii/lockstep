@@ -53,6 +53,7 @@ function room() {
     maxMessageBytes: 100_000,
     maxBufferedBytes: 100_000,
     loadTimeoutMs: 5000,
+    maxSessionMs: 60_000,
     ratePerSecond: 1000,
     rateBurst: 1000,
   });

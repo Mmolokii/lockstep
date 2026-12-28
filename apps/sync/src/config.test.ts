@@ -27,6 +27,7 @@ describe("loadConfig", () => {
       flushMaxBytes: 65_536,
       maxUnsavedBytes: 1_048_576,
       loadTimeoutMs: 5000,
+      maxSessionMs: 3_600_000,
       compactRows: 1000,
       compactBytes: 1_048_576,
       roomIdleMs: 600_000,
@@ -77,6 +78,7 @@ describe("loadConfig", () => {
         SYNC_FLUSH_MAX_BYTES: "1024",
         SYNC_MAX_UNSAVED_BYTES: "4096",
         SYNC_LOAD_TIMEOUT_MS: "200",
+        SYNC_MAX_SESSION_MS: "60000",
         SYNC_COMPACT_ROWS: "10",
         SYNC_COMPACT_BYTES: "2048",
         SYNC_ROOM_IDLE_MS: "2147483647",
@@ -86,12 +88,17 @@ describe("loadConfig", () => {
       flushMaxBytes: 1024,
       maxUnsavedBytes: 4096,
       loadTimeoutMs: 200,
+      maxSessionMs: 60_000,
       compactRows: 10,
       compactBytes: 2048,
       roomIdleMs: 2_147_483_647,
     });
     expect(() => loadConfig({ ...base, SYNC_ROOM_IDLE_MS: "2147483648" })).toThrow(
       /SYNC_ROOM_IDLE_MS must be ≤/,
+    );
+    // Node fires a longer timer at once: every socket would close as it opened.
+    expect(() => loadConfig({ ...base, SYNC_MAX_SESSION_MS: "2147483648" })).toThrow(
+      /SYNC_MAX_SESSION_MS must be ≤/,
     );
     expect(() => loadConfig({ ...base, SYNC_FLUSH_INTERVAL_MS: "0" })).toThrow(
       /SYNC_FLUSH_INTERVAL_MS/,

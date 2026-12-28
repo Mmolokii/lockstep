@@ -16,10 +16,19 @@ describe("fetchRoomToken", () => {
     });
   });
 
-  it("throws on an error status or a body without a token", async () => {
-    await expect(
-      fetchRoomToken(DOC, async () => Response.json({}, { status: 404 })),
-    ).rejects.toThrow(/404/);
+  it("says when asking again can't help", async () => {
+    const answer = (status: number) =>
+      fetchRoomToken(DOC, async () => Response.json({}, { status }));
+    expect(await answer(404)).toEqual({ refused: "access-removed" });
+    expect(await answer(401)).toEqual({ refused: "signed-out" });
+  });
+
+  it("throws on any other error status or a body without a token, so the client retries", async () => {
+    for (const status of [403, 429, 500, 503]) {
+      await expect(fetchRoomToken(DOC, async () => Response.json({}, { status }))).rejects.toThrow(
+        String(status),
+      );
+    }
     for (const body of [{}, { token: "" }, { token: 1 }, null]) {
       await expect(fetchRoomToken(DOC, async () => Response.json(body))).rejects.toThrow(
         /no token/,
@@ -65,6 +74,7 @@ describe("statusLabel", () => {
   it("names each error", () => {
     const err = (error: SyncState["error"]) => label({ status: "error", error });
     expect(err("access-removed")).toBe("Access removed");
+    expect(err("signed-out")).toBe("Signed out: reload to sign in");
     expect(err("room-not-found")).toBe("Room not found");
     expect(err("too-large")).toBe("Document too large");
     expect(err("unsupported-version")).toBe("A new version is available: reload");

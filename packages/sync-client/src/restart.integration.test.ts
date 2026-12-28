@@ -42,7 +42,12 @@ afterEach(async () => {
 
 type Storage =
   | { SYNC_STORAGE: "memory" }
-  | { DATABASE_URL: string; SYNC_FLUSH_INTERVAL_MS: string; SYNC_COMPACT_ROWS?: string };
+  | {
+      DATABASE_URL: string;
+      SYNC_FLUSH_INTERVAL_MS: string;
+      SYNC_COMPACT_ROWS?: string;
+      SYNC_MAX_SESSION_MS?: string;
+    };
 
 async function start(
   port: number,
@@ -295,6 +300,34 @@ describe("the server crashes before saving (#66)", () => {
     for (const { update } of updates) Y.applyUpdate(doc, update);
     return { lastSeq, words: split(doc.getText("content")), doc };
   }
+
+  it("people type through many hourly checks and lose nothing (#75)", async () => {
+    const { port, process } = await start(0, {
+      DATABASE_URL: asRole(database.url, "lockstep_sync"),
+      SYNC_FLUSH_INTERVAL_MS: "20",
+      SYNC_MAX_SESSION_MS: "300",
+    });
+    const [ana, ben] = [new Person("a", port), new Person("b", port)];
+    await Promise.all([ana.synced(), ben.synced()]);
+    for (const p of [ana, ben]) p.startTyping();
+    const checks = (p: Person) =>
+      p.states.filter((s, i) => s.status === "offline" && p.states[i - 1]?.status !== "offline");
+    await Promise.all([ana, ben].map((p) => p.until(() => checks(p).length >= 5, "checked")));
+    ana.erase("a0 ");
+    for (const p of [ana, ben]) p.stopTyping();
+    await Promise.all([ana.synced(), ben.synced()]);
+    await converged([ana, ben]);
+    for (const p of [ana, ben]) {
+      for (const { lastClose } of checks(p)) {
+        expect(lastClose).toEqual({ code: 4401, reason: "session too old" });
+      }
+      expect(p.states.filter((s) => s.status === "error")).toEqual([]);
+      p.leave();
+    }
+    expect(words(ana)).toEqual([...ana.typed, ...ben.typed].sort());
+    await stop(process, "SIGKILL");
+    expect((await saved()).words).toEqual(words(ana));
+  });
 
   it("clients bring back every edit, including one whose author has left", async () => {
     // Some text that is safely stored, by someone nobody will hear from again.
