@@ -16,6 +16,7 @@ export default defineConfig({
         "src/migrate.ts",
         "src/store.ts",
         "src/client.ts",
+        "src/documents.ts",
         "src/projects.ts",
         "src/rate-limit.ts",
         "src/cli.ts",
