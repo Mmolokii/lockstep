@@ -14,6 +14,8 @@
 | Actions pinned to SHAs; no untrusted data in `run:`; least-privilege permissions | ✅ | `scripts/workflows.test.mjs` |
 | Branch protection (required checks, admins included) | ✅ | [branch-protection.md](branch-protection.md) |
 | Raw-message authorisation test (viewer → 4403) | ⏳ pending #103 | `pnpm verify viewer-rejected` |
+| GitHub sign-in: `HttpOnly`, `Secure`, `SameSite` cookies, sessions that can be deleted, no GitHub tokens or IP addresses stored | ✅ #70 | `apps/web/src/lib/auth.integration.test.ts` |
+| Signing out deletes shared documents from the browser | ✅ #70 | `e2e/tests/sign-in.spec.ts` |
 | Per-message authZ, room tokens, revocation | ⏳ M5 | ADR 0006, #72–#77 |
 | Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
 | STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |

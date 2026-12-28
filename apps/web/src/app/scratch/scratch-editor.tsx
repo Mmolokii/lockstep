@@ -4,6 +4,7 @@ import type { Editor, Theme } from "@lockstep/editor";
 import type { SyncClient } from "@lockstep/sync-client";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { noteUnsaved, onSignedOut, roomCopyName } from "../../lib/local-copies.ts";
 import { openLocalDoc } from "../../lib/local-doc.ts";
 import { fetchRoomToken, statusLabel } from "../../lib/room.ts";
 import { uuidV4 } from "../../lib/uuid.ts";
@@ -29,12 +30,13 @@ export function ScratchEditor({ room }: { room?: Room | undefined }) {
     const parent = host.current;
     if (!parent) return;
     // A room keeps its own local copy, so it works offline and across tabs too.
-    const local = openLocalDoc(room ? `room:${room.docId}` : DOC_NAME);
+    const local = openLocalDoc(room ? roomCopyName(room.docId) : DOC_NAME);
     const initialTheme: Theme = matchMedia("(prefers-color-scheme: dark)").matches
       ? "dark"
       : "light";
     let cancelled = false;
     let client: SyncClient | undefined;
+    let stopListening: (() => void) | undefined;
 
     // The editor is loaded on demand so the rest of the app doesn't ship it.
     Promise.all([import("@lockstep/editor"), local.whenLoaded]).then(([{ createEditor }]) => {
@@ -54,6 +56,14 @@ export function ScratchEditor({ room }: { room?: Room | undefined }) {
     // IndexedDB counts as pending until the server acknowledges it), and
     // only here: plain /scratch never downloads it.
     if (room) {
+      // Until the server confirms it, assume the stored copy holds something new.
+      noteUnsaved(room.docId, true);
+      stopListening = onSignedOut(() => {
+        stopListening?.();
+        client?.destroy();
+        // Frees the stored copy too, which the other tab is waiting to delete.
+        location.replace("/");
+      });
       Promise.all([import("@lockstep/sync-client"), local.whenLoaded]).then(([{ SyncClient }]) => {
         if (cancelled) return;
         client = new SyncClient({
@@ -62,7 +72,15 @@ export function ScratchEditor({ room }: { room?: Room | undefined }) {
           doc: local.doc,
           token: () => fetchRoomToken(room.docId),
         });
-        client.subscribe((state) => setStatus(statusLabel(state)));
+        let confirmed = false;
+        let unsaved = true;
+        client.subscribe((state) => {
+          setStatus(statusLabel(state));
+          confirmed ||= state.status === "synced";
+          const now = !confirmed || state.pending > 0;
+          if (now !== unsaved) noteUnsaved(room.docId, now);
+          unsaved = now;
+        });
         setStatus(statusLabel(client.state));
         client.connect();
       });
@@ -70,6 +88,7 @@ export function ScratchEditor({ room }: { room?: Room | undefined }) {
 
     return () => {
       cancelled = true;
+      stopListening?.();
       client?.destroy();
       editor.current?.destroy();
       editor.current = null;

@@ -19,7 +19,7 @@ Every v1 feature: how a user reaches it, how to drive it without a browser, its 
 
 | Feature | How a user reaches it | Drive it | Status | Known traps |
 |---|---|---|---|---|
-| Sign in with GitHub | "Sign in" on the landing page | e2e *(M5)* | ⚪ M5 | One GitHub OAuth app allows one callback URL. Preview deploys need their own approach (#82). |
+| Sign in with GitHub, and sign out | "Sign in with GitHub" on the home page | `apps/web` integration tests; e2e `sign-in.spec.ts` | ✅ M5 (#70) | Off until its settings are in `.env` ([runbook](runbook.md#sign-in-with-github-locally)). Signing out deletes shared documents from the browser, but keeps the plain `/scratch` one. One GitHub OAuth app allows one callback URL. Preview deploys need their own approach (#82). |
 | Projects and members | Dashboard → New project | e2e *(M5)* | ⚪ M5 | Membership is checked server-side on every API call, not only in the UI. |
 | Share links (editor / viewer) | Project → Share | e2e *(M5)*; `verify viewer-rejected` | ⚪ M5 | Tokens are stored hashed, so a lost link can't be "looked up", only revoked and reissued. |
 | Revoke access | Share → Revoke, or remove a member | e2e *(M5)*; test in #77 | ⚪ M5 | Revocation is pushed: the socket closes with 4403 immediately. Waiting for the 5-minute token to expire is the bug this prevents. |

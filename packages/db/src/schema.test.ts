@@ -2,11 +2,20 @@ import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { getTableConfig } from "drizzle-orm/pg-core";
+import { getTableConfig, PgDialect } from "drizzle-orm/pg-core";
 import { expect, it } from "vitest";
 import { MIGRATIONS_FOLDER, readMigrations } from "./files.ts";
 import { planMigrations } from "./plan.ts";
-import { docSnapshots, docUpdates, documents } from "./schema.ts";
+import {
+  accounts,
+  docSnapshots,
+  docUpdates,
+  documents,
+  rateLimits,
+  sessions,
+  users,
+  verifications,
+} from "./schema.ts";
 
 const PACKAGE = join(import.meta.dirname, "..");
 
@@ -55,4 +64,37 @@ it("keys history by document and position, and deletes it with the document", ()
     expect(foreignKeys[0]?.onDelete).toBe("cascade");
     expect(foreignKeys[0]?.reference().foreignTable).toBe(documents);
   }
+});
+
+it("deletes a person's sessions and GitHub link with them", () => {
+  for (const table of [sessions, accounts]) {
+    const { foreignKeys } = getTableConfig(table);
+    expect(foreignKeys).toHaveLength(1);
+    expect(foreignKeys[0]?.onDelete).toBe("cascade");
+    expect(foreignKeys[0]?.reference().foreignTable).toBe(users);
+  }
+});
+
+it("refuses to store what Lockstep decided not to keep", () => {
+  for (const [table, ...columns] of [
+    [sessions, "ip_address", "user_agent"],
+    [accounts, "access_token", "refresh_token", "id_token", "password"],
+  ] as const) {
+    const [check] = getTableConfig(table).checks;
+    const text = check && new PgDialect().sqlToQuery(check.value).sql;
+    for (const column of columns) expect(text).toContain(`"${column}"`);
+    expect(text).toMatch(/= 0$/);
+  }
+});
+
+it("has an index for every lookup and clean-up of short-lived rows", () => {
+  const indexed = [sessions, accounts, verifications, rateLimits].map((table) =>
+    getTableConfig(table).indexes.map((index) => index.config.name),
+  );
+  expect(indexed).toEqual([
+    ["sessions_user_id_idx"],
+    ["accounts_user_id_idx"],
+    ["verifications_identifier_idx"],
+    ["rate_limits_reset_at_idx"],
+  ]);
 });

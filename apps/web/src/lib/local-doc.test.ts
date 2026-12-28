@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it } from "vitest";
-import { openLocalDoc, storageName } from "./local-doc.ts";
+import { openLocalDoc } from "./local-doc.ts";
+import { storageName } from "./storage-name.ts";
 
 let counter = 0;
 const uniqueName = () => `test-${++counter}-${Date.now()}`;

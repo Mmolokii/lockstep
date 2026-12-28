@@ -11,11 +11,15 @@
     "start": "next start --port ${WEB_PORT:-3000}",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
+    "@lockstep/db": "workspace:*",
     "@lockstep/editor": "workspace:*",
     "@lockstep/sync-client": "workspace:*",
+    "better-auth": "1.7.32",
+    "drizzle-orm": "0.45.4",
     "next": "16.4.6",
     "react": "19.3.1",
     "react-dom": "19.3.1",

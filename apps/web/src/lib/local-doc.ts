@@ -1,5 +1,6 @@
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
+import { storageName } from "./storage-name.ts";
 import { syncAcrossTabs } from "./tab-sync.ts";
 
 /**
@@ -19,13 +20,6 @@ export interface LocalDoc {
 }
 
 export const TEXT_FIELD = "content";
-const PREFIX = "lockstep:";
-
-/** The IndexedDB database name for a document. */
-export function storageName(name: string): string {
-  if (name.trim() === "") throw new Error("a local document needs a name");
-  return `${PREFIX}${name}`;
-}
 
 export function openLocalDoc(name: string): LocalDoc {
   const doc = new Y.Doc();

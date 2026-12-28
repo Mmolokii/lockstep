@@ -53,7 +53,16 @@ function addMigration(tag: string, sql: string, when?: number): void {
 describe("migrateDatabase", () => {
   it("creates the schema on an empty database, then has nothing left to do", async () => {
     expect(await migrateDatabase(database.url)).toEqual(all);
-    expect(await tables()).toEqual(["doc_snapshots", "doc_updates", "documents"]);
+    expect(await tables()).toEqual([
+      "accounts",
+      "doc_snapshots",
+      "doc_updates",
+      "documents",
+      "rate_limits",
+      "sessions",
+      "users",
+      "verifications",
+    ]);
     expect(await migrateDatabase(database.url)).toEqual([]);
   });
 
