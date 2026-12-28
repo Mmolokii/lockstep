@@ -1,6 +1,6 @@
 # 0006. Authenticate sockets with short-lived room tokens sent in the first message
 
-- **Status:** Proposed. To be accepted or revised by RFC 0003 (#69) before #72 and #73 are implemented.
+- **Status:** Proposed. [RFC 0003](../rfcs/0003-auth-and-access.md) keeps the outline and changes how access ends: tokens also carry a grant ID, and `web` notifies the sync server over HTTP, not Redis. #72 revises and accepts this ADR.
 - **Date:** 2026-11-26
 - **Milestone:** M5
 

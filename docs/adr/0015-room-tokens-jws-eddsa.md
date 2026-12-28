@@ -1,6 +1,6 @@
 # 0015. Room tokens are JWS compact tokens signed with EdDSA, verified with `node:crypto`
 
-- **Status:** Accepted for M3 and M4. RFC 0003 (#69, M5) confirms this or supersedes it.
+- **Status:** Accepted. Confirmed for M5 by [RFC 0003](../rfcs/0003-auth-and-access.md).
 - **Date:** 2026-11-29
 - **Milestone:** M3
 

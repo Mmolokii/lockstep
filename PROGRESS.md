@@ -14,7 +14,7 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 | M3 · Sync server v1 | ✅ Done ([#170](https://github.com/Mmolokii/lockstep/issues/170): exit test) |
 | M3.5 · First deploy | ⚪ Not started |
 | M4 · Persistence | ✅ Done ([#184](https://github.com/Mmolokii/lockstep/issues/184): exit test) |
-| M5 · Access control | ⚪ Not started |
+| M5 · Access control | 🟡 In progress |
 | M6a · Collaboration core | ⚪ Not started |
 | M6b · Collaboration complete | ⚪ Not started |
 | M7 · Scale and observability | ⚪ Not started |
@@ -115,7 +115,12 @@ _Last updated: 2026-12-27_ · **Build mode** from M1 on: no learner tasks
 
 **Exit criterion met:** "Documents survive a full restart; the crash-before-flush test passes; Postgres-down behaviour tested".
 
-**Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M5, auth, projects and permissions
+**Next:** M3.5, the first deploy (needs Fly, Vercel and Sentry accounts), and M5
+
+## M5 status (in progress)
+
+**Done**
+- **#69**: [RFC 0003](docs/rfcs/0003-auth-and-access.md), auth, access and the threat model, accepted. Checking the earlier plan against the code found three gaps: a revoked token could reconnect, a socket outlived its token, and `web` can't reach Redis. The RFC closes all three
 
 ## Known issues
 
