@@ -5,7 +5,12 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { migrateDatabase } from "@lockstep/db";
 import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
-import { createTestDatabase, type TestDatabase } from "@lockstep/db/testing";
+import {
+  createTestDatabase,
+  startTestPostgres,
+  type TestDatabase,
+  type TestPostgres,
+} from "@lockstep/db/testing";
 import { generateKeyPair, tokenFor } from "@lockstep/sync/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -15,7 +20,9 @@ import { SyncClient, type SyncState } from "./client.ts";
  * The server process goes away while people are typing, and a new one takes
  * its place. First without storage (#48), so everything the new one ends up
  * with came back from the clients. Then with Postgres (#66), where a crash
- * comes before the latest edits were saved. The second part needs `pnpm infra:up`.
+ * comes before the latest edits were saved. Last, Postgres and the server go
+ * together, with no client left (#184): M4's exit test. The second part needs
+ * `pnpm infra:up`, and the last starts its own Postgres in Docker.
  */
 let docId: string;
 beforeEach(() => {
@@ -33,7 +40,7 @@ afterEach(async () => {
 
 type Storage =
   | { SYNC_STORAGE: "memory" }
-  | { DATABASE_URL: string; SYNC_FLUSH_INTERVAL_MS: string };
+  | { DATABASE_URL: string; SYNC_FLUSH_INTERVAL_MS: string; SYNC_COMPACT_ROWS?: string };
 
 async function start(
   port: number,
@@ -78,21 +85,27 @@ class Person {
   readonly typed: string[] = [];
   readonly erased: string[] = [];
   private count = 0;
+  /** The same two lists, as they were the last time this person was told "synced". */
+  promised: { typed: string[]; erased: string[] } = { typed: [], erased: [] };
   readonly states: SyncState[] = [];
   readonly sync: SyncClient;
   private readonly name: string;
   private timer: ReturnType<typeof setInterval> | undefined;
 
-  constructor(name: string, port: number) {
+  constructor(name: string, port: number, doc = docId) {
     this.name = name;
     this.sync = new SyncClient({
       url: `ws://127.0.0.1:${port}`,
-      docId,
+      docId: doc,
       doc: this.doc,
-      token: () => tokenFor(keys, docId, "editor", { sub: name }),
+      token: () => tokenFor(keys, doc, "editor", { sub: name }),
       reconnect: { baseMs: 50, capMs: 200, restartJitterMs: 50 },
     });
-    this.sync.subscribe((s) => this.states.push(s));
+    this.sync.subscribe((s) => {
+      this.states.push(s);
+      if (s.status !== "synced") return;
+      this.promised = { typed: [...this.typed], erased: [...this.erased] };
+    });
     this.sync.connect();
     people.push(this);
   }
@@ -180,6 +193,15 @@ const split = (text: Y.Text) =>
     .split(/(?<= )/)
     .sort();
 const words = (p: Person) => split(p.text);
+
+/** Every word for which "synced" wasn't true, given what was stored. */
+function broken({ promised, erased }: Person, stored: readonly string[]): string[] {
+  return [
+    // A word may have been erased since, and that saved too.
+    ...promised.typed.filter((w) => !stored.includes(w) && !erased.includes(w)),
+    ...promised.erased.filter((w) => stored.includes(w)),
+  ];
+}
 
 describe("the server restarts mid-session (#48)", () => {
   it.each([
@@ -326,14 +348,10 @@ describe("the server crashes before saving (#66)", () => {
     // Slow enough to be told "synced" between words.
     const slow = new Person("s", port);
     const all = [fast, slow];
-    /** Each person's own words the last time they were told "synced". */
-    const promised = new Map<Person, { typed: string[]; erased: string[] }>();
     let promises = 0;
     for (const p of all) {
       p.sync.subscribe((s) => {
-        if (s.status !== "synced") return;
-        promised.set(p, { typed: [...p.typed], erased: [...p.erased] });
-        promises += 1;
+        if (s.status === "synced") promises += 1;
       });
     }
     let midEdit = 0;
@@ -353,11 +371,7 @@ describe("the server crashes before saving (#66)", () => {
       const { words: stored } = await saved();
       for (const p of all) {
         if (p.sync.state.pending > 0) midEdit += 1;
-        const { typed, erased } = promised.get(p) as { typed: string[]; erased: string[] };
-        // A word may have been erased since, and that saved too.
-        const missing = typed.filter((w) => !stored.includes(w) && !p.erased.includes(w));
-        expect(missing).toEqual([]);
-        expect(erased.filter((w) => stored.includes(w))).toEqual([]);
+        expect(broken(p, stored)).toEqual([]);
       }
       ({ process, port } = await startWithPostgres(port, 20));
     }
@@ -371,4 +385,123 @@ describe("the server crashes before saving (#66)", () => {
     await stop(process, "SIGKILL");
     expect((await saved()).words).toEqual(all.flatMap((p) => p.typed).sort());
   });
+});
+
+describe("Postgres and the server restart together, with nobody left (#184)", () => {
+  let postgres: TestPostgres;
+  beforeAll(async () => {
+    postgres = await startTestPostgres();
+    await migrateDatabase(postgres.url);
+  }, 60_000);
+  afterAll(async () => {
+    await postgres?.remove();
+  }, 30_000);
+  const startWithPostgres = (port: number) =>
+    start(port, {
+      DATABASE_URL: postgres.url,
+      SYNC_FLUSH_INTERVAL_MS: "200",
+      SYNC_COMPACT_ROWS: "5",
+    });
+
+  /** How a document is stored, without taking it over from the server. */
+  async function rows(doc: string): Promise<{ snapshots: number; updates: number }> {
+    const [counts] = await postgres.query<{ snapshots: number; updates: number }>(
+      `SELECT (SELECT count(*)::int FROM doc_snapshots WHERE doc_id = $1) AS snapshots,
+              (SELECT count(*)::int FROM doc_updates WHERE doc_id = $1) AS updates`,
+      [doc],
+    );
+    return counts as { snapshots: number; updates: number };
+  }
+
+  /** A document written, compacted and left alone: a snapshot with newer updates after it. */
+  async function compacted(port: number): Promise<{ docId: string; author: Person }> {
+    const doc = randomUUID();
+    const author = new Person("c", port, doc);
+    await author.synced();
+    for (let i = 0; i < 5; i++) {
+      author.type();
+      if (i === 3) author.erase("c1 ");
+      await author.synced();
+    }
+    await expect.poll(() => rows(doc)).toEqual({ snapshots: 1, updates: 0 });
+    author.type();
+    author.erase("c2 ");
+    await author.synced();
+    expect(await rows(doc)).toEqual({ snapshots: 1, updates: 1 });
+    author.leave();
+    return { docId: doc, author };
+  }
+
+  /** Opens a document with nothing but what the server sends. */
+  async function open(name: string, port: number, doc: string): Promise<Person> {
+    const reader = new Person(name, port, doc);
+    await reader.synced();
+    return reader;
+  }
+  const same = (a: Person, b: Person) =>
+    Y.equalSnapshots(Y.snapshot(a.doc), Y.snapshot(b.doc)) &&
+    a.text.toString() === b.text.toString();
+
+  it("after a planned stop, everything the server had received is there", async () => {
+    const first = await startWithPostgres(0);
+    const old = await compacted(first.port);
+    const [ana, ben] = [new Person("a", first.port), new Person("b", first.port)];
+    await Promise.all([ana.synced(), ben.synced()]);
+    for (let i = 0; i < 3; i++) for (const p of [ana, ben]) p.type();
+    await Promise.all([ana.synced(), ben.synced()]);
+    ana.erase("a1 ");
+    ben.type();
+    await converged([ana, ben]);
+    // The server has these edits and Postgres doesn't: stopping has to save them.
+    expect([ana, ben].map((p) => p.sync.state.pending > 0)).toEqual([true, true]);
+    await stop(first.process, "SIGTERM");
+    for (const p of [ana, ben]) p.leave();
+    await postgres.docker("stop");
+    await postgres.replace();
+
+    const second = await startWithPostgres(first.port);
+    const reader = await open("r", second.port, docId);
+    expect(words(reader)).toEqual([...ana.typed, ...ben.typed].sort());
+    expect(same(reader, ana)).toBe(true);
+    expect(same(await open("s", second.port, old.docId), old.author)).toBe(true);
+  }, 60_000);
+
+  it("after both are killed, everything shown as synced is there, and editing goes on", async () => {
+    const first = await startWithPostgres(0);
+    const old = await compacted(first.port);
+    const fast = new Person("f", first.port);
+    // Slow enough to be told "synced" between words.
+    const slow = new Person("s", first.port);
+    const people = [fast, slow];
+    await Promise.all(people.map((p) => p.synced()));
+    fast.startTyping(20);
+    slow.startTyping(450);
+    slow.erase(slow.type());
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    // Postgres first, so the server may be waiting for an answer that never comes.
+    await postgres.docker("kill");
+    await stop(first.process, "SIGKILL");
+    // Both had been told "synced", and the last edits hadn't been saved.
+    for (const p of people) expect(p.promised.typed.length).toBeGreaterThan(0);
+    expect(slow.promised.erased).toEqual(["s0 "]);
+    expect(fast.sync.state.pending).toBeGreaterThan(0);
+    for (const p of people) p.leave();
+    await postgres.replace();
+
+    const second = await startWithPostgres(first.port);
+    const reader = await open("r", second.port, docId);
+    for (const p of people) expect(broken(p, words(reader))).toEqual([]);
+    const oldReader = await open("o", second.port, old.docId);
+    expect(same(oldReader, old.author)).toBe(true);
+
+    // The restored documents take new edits, which survive the next restart too.
+    for (const p of [reader, oldReader]) p.type();
+    await Promise.all([reader.synced(), oldReader.synced()]);
+    for (const p of [reader, oldReader]) p.leave();
+    await Promise.all([stop(second.process, "SIGKILL"), postgres.docker("kill")]);
+    await postgres.replace();
+    const third = await startWithPostgres(first.port);
+    expect(same(await open("t", third.port, docId), reader)).toBe(true);
+    expect(same(await open("u", third.port, old.docId), oldReader)).toBe(true);
+  }, 60_000);
 });

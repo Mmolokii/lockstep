@@ -1,5 +1,9 @@
 // Helpers for integration tests, here and in packages that use the database.
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { promisify } from "node:util";
 import pg from "pg";
 
 /** Same default as .env.example and infra/docker-compose.yml. */
@@ -28,5 +32,106 @@ async function admin(connectionString: string, statement: string): Promise<void>
     await client.query(statement);
   } finally {
     await client.end();
+  }
+}
+
+/** A Postgres of the test's own, so it can be stopped without disturbing anything else. */
+export interface TestPostgres {
+  readonly url: string;
+  readonly container: string;
+  /** Runs a docker command, such as `stop` or `pause`, on the container. */
+  docker(command: string, ...args: string[]): Promise<void>;
+  /** Runs one query on a connection of its own. */
+  query<T extends pg.QueryResultRow>(text: string, values?: unknown[]): Promise<T[]>;
+  /** Waits until Postgres answers. */
+  ready(): Promise<void>;
+  /** Removes the container and starts a new one, which has only the volume to go on. */
+  replace(): Promise<void>;
+  /** Deletes the container and its data. */
+  remove(): Promise<void>;
+}
+
+/** Starts the Postgres version the local stack uses, with an empty database. */
+export async function startTestPostgres(): Promise<TestPostgres> {
+  const compose = readFileSync(
+    new URL("../../../infra/docker-compose.yml", import.meta.url),
+    "utf8",
+  );
+  const image = /image: (postgres:\S+)/.exec(compose)?.[1];
+  if (image === undefined) throw new Error("no postgres image in infra/docker-compose.yml");
+  const run = promisify(execFile);
+  // The container and its volume share the name.
+  const name = `lockstep-test-${randomUUID()}`;
+  const port = await freePort();
+  const url = `postgres://lockstep:lockstep@127.0.0.1:${port}/lockstep`;
+  const env = ["USER", "PASSWORD", "DB"].flatMap((v) => ["-e", `POSTGRES_${v}=lockstep`]);
+  const create = () =>
+    run("docker", [
+      ...["run", "-d", "--name", name, "-p", `127.0.0.1:${port}:5432`],
+      ...["-v", `${name}:/var/lib/postgresql`, ...env, image],
+    ]);
+  const postgres: TestPostgres = {
+    url,
+    container: name,
+    docker: async (command, ...args) => {
+      await run("docker", [command, ...args, name]);
+    },
+    query: (text, values) => query(url, text, values),
+    ready: () => ready(url),
+    replace: async () => {
+      await run("docker", ["rm", "-f", name]);
+      await create();
+      await ready(url);
+    },
+    remove: async () => {
+      await run("docker", ["rm", "-f", name]);
+      await run("docker", ["volume", "rm", "-f", name]);
+    },
+  };
+  try {
+    await create();
+    await postgres.ready();
+  } catch (error) {
+    await postgres.remove();
+    throw error;
+  }
+  return postgres;
+}
+
+/** Chosen here rather than by Docker, which would pick a new one at each start. */
+async function freePort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as { port: number };
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+async function query<T extends pg.QueryResultRow>(
+  connectionString: string,
+  text: string,
+  values?: unknown[],
+): Promise<T[]> {
+  const client = new pg.Client({ connectionString, connectionTimeoutMillis: 1_000 });
+  // Postgres may still be starting, and drops the connection.
+  client.on("error", () => undefined);
+  try {
+    await client.connect();
+    return (await client.query<T>(text, values)).rows;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function ready(url: string): Promise<void> {
+  const deadline = performance.now() + 30_000;
+  for (;;) {
+    try {
+      await query(url, "SELECT 1");
+      return;
+    } catch (error) {
+      if (performance.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 }
