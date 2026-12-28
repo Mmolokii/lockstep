@@ -25,6 +25,7 @@ export interface SyncConfig {
   compactBytes: number;
   roomIdleMs: number;
   loadTimeoutMs: number;
+  maxSessionMs: number;
   /** Undefined means documents live only in memory (SYNC_STORAGE=memory). */
   databaseUrl: string | undefined;
 }
@@ -92,6 +93,7 @@ export function loadConfig(env: Env): SyncConfig {
     // Node fires a longer timer than this at once.
     roomIdleMs: integer(env, "SYNC_ROOM_IDLE_MS", DEFAULTS.roomIdleMs, 1, 2 ** 31 - 1),
     loadTimeoutMs: integer(env, "SYNC_LOAD_TIMEOUT_MS", DEFAULTS.loadTimeoutMs, 1),
+    maxSessionMs: integer(env, "SYNC_MAX_SESSION_MS", DEFAULTS.maxSessionMs, 1, 2 ** 31 - 1),
     databaseUrl: databaseUrl(env),
   };
   for (const [name, port] of [

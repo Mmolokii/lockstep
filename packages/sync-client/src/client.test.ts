@@ -16,6 +16,7 @@ import {
   SyncClient,
   type SyncClientOptions,
   type SyncState,
+  type TokenAnswer,
 } from "./client.ts";
 import { browserNetwork, type Network, type SocketHandlers } from "./socket.ts";
 
@@ -802,6 +803,48 @@ describe("reconnection (#43)", () => {
     const s = await expectRetryAt(h, 499);
     s.open();
     expect(s.of("auth")[0]?.token).toBe("token-2");
+  });
+
+  it.each(["access-removed", "signed-out"] as const)(
+    "stops when the token is refused (%s), keeping unsent edits, until connect()",
+    async (refused) => {
+      let answer: TokenAnswer = "ok";
+      const token = vi.fn(() => answer);
+      const h = setup({ token });
+      await handshake(h);
+      answer = { refused };
+      h.socket().serverClose(CloseCode.InvalidToken, "session too old");
+      h.doc.getText("content").insert(0, "typed meanwhile");
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.client.state).toMatchObject({
+        status: "error",
+        error: refused,
+        pending: 1,
+        retry: undefined,
+      });
+      // Neither time nor the network coming back starts it again.
+      await vi.advanceTimersByTimeAsync(3_600_000);
+      h.network.set(false);
+      h.network.set(true);
+      await flush();
+      expect(token).toHaveBeenCalledTimes(2);
+
+      answer = "ok";
+      const s = await handshake(h);
+      expect(h.sockets).toHaveLength(2);
+      expect(s.of("sync-step2")).toHaveLength(1);
+      expect(h.client.state).toMatchObject({ status: "synced", error: undefined, pending: 0 });
+    },
+  );
+
+  it("ignores a refusal that arrives after disconnect()", async () => {
+    let resolve: (t: TokenAnswer) => void = () => {};
+    const h = setup({ token: () => new Promise<TokenAnswer>((r) => (resolve = r)) });
+    h.client.connect();
+    h.client.disconnect();
+    resolve({ refused: "access-removed" });
+    await flush();
+    expect(h.client.state).toMatchObject({ status: "offline", error: undefined });
   });
 
   it("retries a failed token fetch with backoff", async () => {

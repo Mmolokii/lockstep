@@ -10,7 +10,7 @@ import { CloseCode } from "@lockstep/protocol";
  *   jitter so a whole room doesn't arrive on the next instance together.
  * - `rate-limited`: 4429. Back off, and never by less than a floor.
  * - `backoff`: everything else, including 1006 (dropped), 1013 (slow consumer)
- *   and 4401 (token). A token is fetched afresh on every attempt, so 4401's
+ *   and 4401 (token, or the hourly check). A token is fetched afresh on every attempt, so 4401's
  *   "refresh, then reconnect" is a plain retry; backing off keeps a token
  *   endpoint that keeps returning bad tokens from being hammered.
  */

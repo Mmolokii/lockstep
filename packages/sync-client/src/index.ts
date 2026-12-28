@@ -8,6 +8,7 @@ export {
   SyncClient,
   type SyncClientOptions,
   type SyncState,
+  type TokenAnswer,
 } from "./client.ts";
 export { DelayLine, MAX_ARTIFICIAL_LATENCY_MS, withLatency } from "./latency.ts";
 export {

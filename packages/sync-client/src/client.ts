@@ -31,14 +31,16 @@ import { uuidV4 } from "./uuid.ts";
  * - `synced`: the server has acknowledged every local update (ADR 0017).
  * - `offline`: no connection. Edits keep applying locally and count as pending.
  *   `retry` says when the next attempt is, if one is scheduled (#43).
- * - `error`: the server closed with a code that says not to reconnect.
+ * - `error`: the server closed with a code that says not to reconnect, or
+ *   there's no token to be had (#75).
  */
 export type Status = "connecting" | "syncing" | "synced" | "offline" | "error";
 
-/** Why the client is in `error`, from the close-code table in docs/protocol.md. */
+/** Why the client is in `error`: a close code (docs/protocol.md), or a refused token request. */
 export type ErrorKind =
   | "protocol"
   | "access-removed"
+  | "signed-out"
   | "room-not-found"
   | "too-large"
   | "unsupported-version";
@@ -65,13 +67,19 @@ export interface SyncState {
   readonly artificialLatencyMs: number;
 }
 
+/**
+ * A room token, or why there won't be one: asking again can't help until the
+ * person does something. Throw for anything that may pass, such as no network.
+ */
+export type TokenAnswer = string | { readonly refused: "access-removed" | "signed-out" };
+
 export interface SyncClientOptions {
   /** The sync server's origin, such as `wss://sync.example.com`. The room path is added. */
   url: string;
   docId: string;
   doc: Y.Doc;
-  /** Returns a room token. Called once per connection attempt; the token goes in the first message, never the URL. */
-  token: () => string | Promise<string>;
+  /** Called once per connection attempt. The token goes in the first message, never the URL. */
+  token: () => TokenAnswer | Promise<TokenAnswer>;
   socket?: SocketFactory;
   /** Correlates this connection's server logs. Defaults to a random UUID per connection. */
   traceId?: () => string;
@@ -348,7 +356,7 @@ export class SyncClient {
   }
 
   private async open(conn: Connection): Promise<void> {
-    let token: string;
+    let token: TokenAnswer;
     try {
       token = await this.options.token();
     } catch {
@@ -359,6 +367,14 @@ export class SyncClient {
       return;
     }
     if (this.conn !== conn) return;
+    if (typeof token !== "string") {
+      this.errorKind = token.refused;
+      this.wanted = false;
+      this.detach(conn);
+      this.emit();
+      return;
+    }
+    const auth = token;
     conn.stage = "opening";
     const url = `${this.options.url.replace(/\/+$/, "")}/rooms/${encodeURIComponent(this.options.docId)}`;
     conn.socket = this.socketFactory(url, {
@@ -366,7 +382,7 @@ export class SyncClient {
         if (this.conn !== conn) return;
         conn.stage = "authenticating";
         const traceId = this.options.traceId?.() ?? uuidV4();
-        this.send(conn, { type: "auth", protocolVersion: PROTOCOL_VERSION, token, traceId });
+        this.send(conn, { type: "auth", protocolVersion: PROTOCOL_VERSION, token: auth, traceId });
         this.emit();
       },
       message: (data) => {

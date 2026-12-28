@@ -37,6 +37,8 @@ export interface SyncServerOptions {
   roomIdleMs?: number;
   /** How long a client waits for its document to load. */
   loadTimeoutMs?: number;
+  /** How long a socket may stay open before its client needs a new token (#75). */
+  maxSessionMs?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
   slowConsumerGraceMs?: number;
   /**
@@ -109,6 +111,7 @@ export const DEFAULTS = {
   compactBytes: 1024 * 1024,
   roomIdleMs: 10 * 60_000,
   loadTimeoutMs: 5_000,
+  maxSessionMs: 60 * 60_000,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
 } as const;
@@ -247,6 +250,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       rateBurst,
       maxBufferedBytes,
       loadTimeoutMs: options.loadTimeoutMs ?? DEFAULTS.loadTimeoutMs,
+      maxSessionMs: options.maxSessionMs ?? DEFAULTS.maxSessionMs,
       onClose: (code, reason) => options.onConnectionClosed?.({ docId, code, reason }),
       peer: {
         send: (frame) => ws.send(frame),

@@ -12,12 +12,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
 import { type Logger, silentLogger } from "./log.ts";
+import { noopConnectionMetrics } from "./metrics.ts";
 import { RoomRegistry } from "./room.ts";
 import { HeldStore } from "./testing/held-store.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
 import { createTokenVerifier, type TokenRole } from "./tokens.ts";
 
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
+const HOUR = 3_600_000;
 const OTHER_DOC = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const keys = generateKeyPair();
 const verifier = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]));
@@ -62,6 +64,7 @@ function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
     maxMessageBytes: 4096,
     maxBufferedBytes: 10_000,
     loadTimeoutMs: 5000,
+    maxSessionMs: HOUR,
     ratePerSecond: 1000,
     rateBurst: 1000,
     ...limits,
@@ -968,6 +971,7 @@ describe("with storage (RFC 0002)", () => {
       expect(slow.connection.isOpen).toBe(false);
       expect(rooms.get(DOC).size).toBe(1);
       expect(store.epoch).toBe(before);
+      retry.connection.dispose(1001);
       rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
     });
@@ -988,6 +992,7 @@ describe("with storage (RFC 0002)", () => {
       const again = joining();
       await settle();
       expect(again.connection.isOpen).toBe(true);
+      again.connection.dispose(1001);
       rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
     });
@@ -1045,6 +1050,132 @@ describe("with storage (RFC 0002)", () => {
       expect(c.peer.sent).toEqual([]);
       rooms.stop();
       expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+});
+
+describe("the hourly check (#75)", () => {
+  const TOO_OLD = { code: CloseCode.InvalidToken, reason: "session too old" };
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  /** An open connection. `random` decides how much of the hour is taken off. */
+  function open(random: number, more: Partial<ConnectionOptions> = {}) {
+    const c = connect(DOC, { random: () => random, ...more });
+    c.receive(auth(tokenFor(keys, DOC)));
+    return c;
+  }
+
+  it("closes a socket with 4401 after an hour, less up to 10%", async () => {
+    const [longest, shortest] = [open(0), open(0.999_999)];
+    await vi.advanceTimersByTimeAsync(0.9 * HOUR - 1);
+    expect(shortest.peer.closedWith).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(shortest.peer.closedWith).toEqual(TOO_OLD);
+    expect(rooms.get(DOC).size).toBe(1);
+    await vi.advanceTimersByTimeAsync(0.1 * HOUR - 2);
+    expect(longest.peer.closedWith).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(longest.peer.closedWith).toEqual(TOO_OLD);
+  });
+
+  it("counts from joining, not from the last message", async () => {
+    const c = open(0);
+    for (let i = 0; i < 59; i++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      c.receive({ type: "ping", nonce: i });
+    }
+    expect(c.peer.closedWith).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(c.peer.closedWith).toEqual(TOO_OLD);
+  });
+
+  it("isn't logged as a warning or counted as a rejection", async () => {
+    const lines: { level: string; msg: string; reason: unknown }[] = [];
+    const record =
+      (level: string) =>
+      (msg: string, fields: Record<string, unknown> = {}) =>
+        lines.push({ level, msg, reason: fields.reason });
+    const log = { ...silentLogger, info: record("info"), warn: record("warn") } as Logger;
+    const rejected = vi.fn();
+    const metrics = { ...noopConnectionMetrics, rejected };
+    const c = open(0, { log, metrics });
+    await vi.advanceTimersByTimeAsync(HOUR);
+    c.connection.dispose(CloseCode.InvalidToken);
+    expect(rejected).not.toHaveBeenCalled();
+    expect(lines.at(-1)).toEqual({
+      level: "info",
+      msg: "connection.close",
+      reason: "session too old",
+    });
+  });
+
+  it("leaves no timer behind once the client has gone", () => {
+    const c = open(0);
+    expect(vi.getTimerCount()).toBe(1);
+    c.connection.dispose(1001);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  describe("with storage", () => {
+    let store: HeldStore;
+    beforeEach(() => {
+      store = new HeldStore();
+      rooms = new RoomRegistry(1000, {
+        store,
+        flushIntervalMs: 2 * HOUR,
+        flushMaxBytes: 10_000,
+        maxUnsavedBytes: 10_000,
+        compactRows: 1000,
+        compactBytes: 1_000_000,
+        roomIdleMs: 10 * HOUR,
+      });
+    });
+
+    it("saves and acknowledges what the room holds, then closes", async () => {
+      const c = open(0);
+      await settle();
+      c.receive({ type: "sync-update", update: insertUpdate("x") });
+      c.peer.sent.length = 0;
+      await vi.advanceTimersByTimeAsync(HOUR);
+      // Being saved: the socket stays, so the client can still hear that it was.
+      expect(store.held).toHaveLength(1);
+      expect(c.peer.closedWith).toBeUndefined();
+      await store.only.commit();
+      await settle();
+      expect(c.peer.types()).toEqual(["ack"]);
+      expect(c.peer.closedWith).toEqual(TOO_OLD);
+    });
+
+    it("stays open through an outage, however long, and closes once it's over", async () => {
+      const c = open(0);
+      await settle();
+      store.down = true;
+      c.receive({ type: "sync-update", update: insertUpdate("x") });
+      await vi.advanceTimersByTimeAsync(3 * HOUR);
+      expect(c.connection.isOpen).toBe(true);
+      store.down = false;
+      store.auto = true;
+      // The longest pause between attempts is 10 s.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(c.peer.closedWith).toEqual(TOO_OLD);
+    });
+
+    it("isn't put off by someone who never stops typing", async () => {
+      const c = open(0);
+      await settle();
+      await vi.advanceTimersByTimeAsync(HOUR - 1);
+      c.receive({ type: "sync-update", update: insertUpdate("a") });
+      await vi.advanceTimersByTimeAsync(1);
+      const first = store.only;
+      // Typed while that was being saved. It isn't acknowledged, so the client keeps it.
+      c.receive({ type: "sync-update", update: insertUpdate("b") });
+      await first.commit();
+      await settle();
+      expect(c.peer.closedWith).toEqual(TOO_OLD);
+      expect(rooms.get(DOC).unsaved).toBe(true);
     });
   });
 });

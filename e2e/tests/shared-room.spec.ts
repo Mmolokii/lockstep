@@ -97,6 +97,28 @@ test("a document's link opens nothing for anyone who isn't in its project", asyn
   }
 });
 
+for (const [who, message] of [
+  ["signed out", "Signed out: reload to sign in"],
+  ["signed in as someone without access", "Access removed"],
+] as const) {
+  test(`reconnecting while ${who} says so, and keeps the text`, async ({ page, context }) => {
+    await signIn(page);
+    await createRoom(page);
+    await expect(status(page)).toHaveText("Synced");
+    await context.clearCookies();
+    if (message === "Access removed") await signIn(await context.newPage());
+
+    // Drops the connection, as the hourly check does, with an edit the server hasn't seen.
+    await context.setOffline(true);
+    await expect(status(page)).toHaveText(/^Offline/);
+    await editor(page).click();
+    await page.keyboard.type("typed offline");
+    await context.setOffline(false);
+    await expect(status(page)).toHaveText(message);
+    await expect(editor(page)).toContainText("typed offline");
+  });
+}
+
 test("a malformed doc ID is a 404, not a room", async ({ page }) => {
   const res = await page.goto("/scratch?doc=not-a-uuid");
   expect(res?.status()).toBe(404);

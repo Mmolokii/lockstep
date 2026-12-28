@@ -16,6 +16,7 @@ import {
   type ConnectionMetrics,
   noopConnectionMetrics,
   type ReceivedType,
+  type RejectReason,
   rejectReason,
 } from "./metrics.ts";
 import { TokenBucket } from "./rate-limit.ts";
@@ -42,10 +43,14 @@ export interface ConnectionOptions {
   maxBufferedBytes: number;
   /** How long to wait for the document to load before closing with 1013. */
   loadTimeoutMs: number;
+  /** After this long, less up to 10%, the client has to come back with a new token (#75). */
+  maxSessionMs: number;
   ratePerSecond: number;
   rateBurst: number;
   /** Milliseconds, for the rate limiter; injectable for tests. */
   now?: () => number;
+  /** Jitter for the session length, in [0, 1). */
+  random?: () => number;
   /** Called once when the server closes this connection (tests). */
   onClose?: (code: number, reason: string) => void;
   /** Already carries this connection's `connId` and `docId` (#40). */
@@ -56,6 +61,10 @@ export interface ConnectionOptions {
 
 /** Closes that are routine: a deploy, or a clean goodbye. Anything else the server closes is a warning. */
 const ROUTINE_CLOSES: ReadonlySet<number> = new Set([CloseCode.Normal, CloseCode.ServiceRestart]);
+/** Routine too, although its code is one that otherwise means a bad token. */
+const SESSION_TOO_OLD = "session too old";
+/** Sockets opened together, after a deploy say, don't all come back together an hour later. */
+const SESSION_JITTER = 0.1;
 
 type State =
   | { kind: "awaiting-auth"; timer: ReturnType<typeof setTimeout> }
@@ -63,6 +72,7 @@ type State =
   | { kind: "loading"; timer: ReturnType<typeof setTimeout> }
   | {
       kind: "open";
+      timer: ReturnType<typeof setTimeout>;
       room: Room;
       role: TokenRole;
       sentDocMeta: boolean;
@@ -229,7 +239,8 @@ export class Connection {
       this.log.info("connection.close", { initiator: "client", code, ...fields });
       return;
     }
-    const level = ROUTINE_CLOSES.has(server.code) ? "info" : "warn";
+    const routine = ROUTINE_CLOSES.has(server.code) || server.reason === SESSION_TOO_OLD;
+    const level = routine ? "info" : "warn";
     this.log[level]("connection.close", {
       initiator: "server",
       code: server.code,
@@ -296,13 +307,28 @@ export class Connection {
   }
 
   private enter(room: Room, tokenRole: TokenRole): void {
-    this.state = { kind: "open", room, role: tokenRole, sentDocMeta: false };
+    const { maxSessionMs, random = Math.random } = this.options;
+    const timer = setTimeout(
+      () => this.endSession(room),
+      maxSessionMs * (1 - SESSION_JITTER * random()),
+    );
+    this.state = { kind: "open", timer, room, role: tokenRole, sentDocMeta: false };
     room.join(this);
     const role = tokenRole === "editor" ? Role.Editor : Role.Viewer;
     this.send({ type: "auth-ok", protocolVersion: PROTOCOL_VERSION, role });
     this.send({ type: "sync-step1", stateVector: room.stateVector() });
     const presence = room.presenceSnapshot();
     if (presence !== undefined) this.send({ type: "awareness", update: presence });
+  }
+
+  /**
+   * Makes the client reconnect with a new token, so `web` checks again who this
+   * is and what they may do (RFC 0003). What the room holds is saved first: in
+   * an outage that waits, because nobody could get back in. Someone typing
+   * can't put it off, because later edits aren't waited for.
+   */
+  private endSession(room: Room): void {
+    void room.save().then(() => this.close(CloseCode.InvalidToken, SESSION_TOO_OLD, "none"));
   }
 
   private handle(message: Message, open: Extract<State, { kind: "open" }>): void {
@@ -461,18 +487,21 @@ export class Connection {
   }
 
   private leave(): void {
-    if (this.state.kind === "awaiting-auth" || this.state.kind === "loading") {
-      clearTimeout(this.state.timer);
-    }
+    if (this.state.kind !== "closed") clearTimeout(this.state.timer);
     if (this.state.kind === "open") this.state.room.leave(this);
   }
 
-  private close(code: number, reason: string, rejected = rejectReason(code)): void {
+  /** `rejected` is what to count it as, or "none" if the client did nothing wrong. */
+  private close(
+    code: number,
+    reason: string,
+    rejected: RejectReason | "none" = rejectReason(code) ?? "none",
+  ): void {
     if (this.state.kind === "closed") return;
     this.leave();
     this.state = { kind: "closed" };
     this.serverClose = { code, reason };
-    if (rejected !== undefined) this.metrics.rejected(rejected);
+    if (rejected !== "none") this.metrics.rejected(rejected);
     this.options.peer.close(code, reason);
     this.options.onClose?.(code, reason);
   }
