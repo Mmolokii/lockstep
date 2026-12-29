@@ -11,10 +11,12 @@ import {
   docSnapshots,
   docUpdates,
   documents,
+  projectBlocks,
   projectMembers,
   projects,
   rateLimits,
   sessions,
+  shareLinks,
   users,
   verifications,
 } from "./schema.ts";
@@ -77,13 +79,20 @@ it("deletes a person's sessions and GitHub link with them", () => {
   }
 });
 
-it("deletes a project's documents and memberships with it", () => {
-  for (const table of [documents, projectMembers]) {
+it("deletes everything a project has with it", () => {
+  for (const table of [documents, projectMembers, shareLinks, projectBlocks]) {
     const toProject = getTableConfig(table).foreignKeys.filter(
       (key) => key.reference().foreignTable === projects,
     );
     expect(toProject.map((key) => key.onDelete)).toEqual(["cascade"]);
   }
+});
+
+it("ends the access a link gave when the link is deleted", () => {
+  const toLink = getTableConfig(projectMembers).foreignKeys.filter(
+    (key) => key.reference().foreignTable === shareLinks,
+  );
+  expect(toLink.map((key) => key.onDelete)).toEqual(["cascade"]);
 });
 
 it("refuses to store what Lockstep decided not to keep", () => {

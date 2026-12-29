@@ -22,6 +22,12 @@
       "basis": "131.5 KB measured in Chromium (Apple M4) with the editor wired in: Next.js, React and the shell. The editor must never load here."
     },
     {
+      "path": "/join",
+      "ready": "main [role=alert]",
+      "maxKB": 150,
+      "basis": "134.5 KB measured in Chromium (Apple M4) at #76: Next.js, React and the page a share link opens. The same basis as /, because people see it before they have an account."
+    },
+    {
       "path": "/scratch",
       "ready": ".cm-content",
       "maxKB": 350,

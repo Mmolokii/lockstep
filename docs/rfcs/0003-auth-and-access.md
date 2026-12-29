@@ -207,6 +207,8 @@ This is what closes the first gap. A token names a grant, and an ended grant nev
 - **An owner's choice wins.** Once an owner sets someone's role, the row loses its `link_id`: no link can change that role, and revoking the link doesn't remove them. For others, opening a second link can raise their role but not lower it.
 - **A removed person can't use a link to come back.** Removing someone adds a row to `project_blocks`, and joining checks it. An owner can lift it. This stops an account, not a person: someone with a second GitHub account and the link can return, so the remove dialog offers to revoke the link too.
 
+**A link that doesn't work gives one answer,** a 404, whether it's wrong, expired, revoked or not for this person. Creating, joining and revoking lock the project's row, so nobody can join by a link while it's being revoked (#76).
+
 There are no email invitations, so nobody can use Lockstep to find out who has an account.
 
 ### Requests that change something
@@ -227,12 +229,13 @@ A test lists the route files and fails for one that doesn't use it.
 | | Limit |
 |---|---|
 | Room tokens | 120 a minute per user |
-| Joining by link | 10 a minute per user |
+| Joining by link | 10 a minute per user, and 10 for looking at one first |
+| Revoking links | 30 a minute per user |
 | Creating projects, links and documents | 60 an hour per user |
 | Renaming a project | 30 a minute per user |
 | Sign-in | better-auth's own (3 every 10 seconds per IP address), counted in Postgres. The address is stored only as an HMAC |
 
-**Size limits:** 20 projects per owner, 200 documents per project. All these numbers are design choices, not measurements.
+**Size limits:** 20 projects per owner, 200 documents and 20 share links per project. All these numbers are design choices, not measurements.
 
 ### Audit log
 

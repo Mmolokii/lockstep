@@ -183,6 +183,49 @@ export const rateLimits = pgTable(
 export const ROLES = ["owner", "editor", "viewer"] as const;
 export type Role = (typeof ROLES)[number];
 
+/** What a share link can give: never owner. */
+export const LINK_ROLES = ["editor", "viewer"] as const satisfies readonly Role[];
+export type LinkRole = (typeof LINK_ROLES)[number];
+
+/** Links that let people join a project. A revoked one is deleted (RFC 0003). */
+export const shareLinks = pgTable(
+  "share_links",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    role: text({ enum: LINK_ROLES }).notNull(),
+    /** SHA-256 of the secret, in base64url. The secret itself isn't kept anywhere. */
+    tokenHash: text("token_hash").notNull().unique(),
+    createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    /** Nobody can join after this. Empty means it doesn't expire. */
+    expiresAt: time("expires_at"),
+  },
+  (t) => [
+    index("share_links_project_id_idx").on(t.projectId),
+    check("share_links_role", sql`${t.role} IN ('editor', 'viewer')`),
+    // A secret is 22 characters, so storing one by mistake fails.
+    check("share_links_hashed", sql`length(${t.tokenHash}) = 43`),
+  ],
+);
+
+/** People an owner removed. No link lets them back in. */
+export const projectBlocks = pgTable(
+  "project_blocks",
+  {
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.userId] })],
+);
+
 /** Who can use a project. No row means no access. */
 export const projectMembers = pgTable(
   "project_members",
@@ -196,11 +239,15 @@ export const projectMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text({ enum: ROLES }).notNull(),
+    /** The link this access came from, and ends with. Empty if an owner decided it. */
+    linkId: uuid("link_id").references(() => shareLinks.id, { onDelete: "cascade" }),
     createdAt: createdAt(),
   },
   (t) => [
     unique("project_members_project_user_unique").on(t.projectId, t.userId),
     index("project_members_user_id_idx").on(t.userId),
+    index("project_members_link_id_idx").on(t.linkId),
     check("project_members_role", sql`${t.role} IN ('owner', 'editor', 'viewer')`),
+    check("project_members_link_role", sql`${t.linkId} IS NULL OR ${t.role} <> 'owner'`),
   ],
 );

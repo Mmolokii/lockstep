@@ -82,7 +82,7 @@ The runner checks preconditions, releases everything a scenario registers (pass,
 
 | Path | What |
 |---|---|
-| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts`; GitHub sign-in in `src/lib/auth.ts`, who may do what in `src/lib/roles.ts` ([RFC 0003](docs/rfcs/0003-auth-and-access.md)) |
+| `apps/web` | Next.js app (App Router, Tailwind); baseline security headers in `src/lib/security-headers.ts`; GitHub sign-in in `src/lib/auth.ts`, who may do what in `src/lib/roles.ts`, share links in `src/lib/link-secret.ts` ([RFC 0003](docs/rfcs/0003-auth-and-access.md)) |
 | `apps/sync` | WebSocket sync server: rooms, RFC 0001 protocol, per-message authorisation, batched saves with acks after the commit ([RFC 0002](docs/rfcs/0002-persistence.md)). Runs from source (`dev`) or as an esbuild bundle (`build`, `start`); test helpers in `@lockstep/sync/testing` |
 | `e2e/` | Playwright suite on Chromium, Firefox and WebKit, against the production build, with a database of its own (`lockstep_e2e`) and a fake GitHub (`support/web.ts`). Needs `pnpm infra:up` |
 | `packages/protocol` | Wire format and close codes: the contract between client and server |

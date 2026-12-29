@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
     "./documents": "./src/documents.ts",
+    "./links": "./src/links.ts",
     "./projects": "./src/projects.ts",
     "./rate-limit": "./src/rate-limit.ts",
     "./schema": "./src/schema.ts",

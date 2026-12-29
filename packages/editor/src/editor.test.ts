@@ -161,3 +161,43 @@ describe("keyboard", () => {
     expect(editor.view.contentDOM.getAttribute("aria-label")).toBe("main.ts");
   });
 });
+
+describe("read-only", () => {
+  it("refuses typing and commands, still follows the shared text, and can be lifted", () => {
+    const { editor, ytext } = setup({ text: "hello" });
+    const type = () => {
+      press(editor, new KeyboardEvent("keydown", { key: "Enter" }));
+      press(editor, new KeyboardEvent("keydown", { key: "Backspace" }));
+    };
+    editor.setReadOnly(true);
+    editor.view.dispatch({ selection: { anchor: 5 } });
+    type();
+    expect(ytext.toString()).toBe("hello");
+    expect(editor.view.contentDOM.getAttribute("aria-readonly")).toBe("true");
+    ytext.insert(5, " there");
+    expect(editor.view.state.doc.toString()).toBe("hello there");
+
+    editor.setReadOnly(false);
+    press(editor, new KeyboardEvent("keydown", { key: "Backspace" }));
+    expect(ytext.toString()).toBe("hell there");
+    expect(editor.view.contentDOM.hasAttribute("aria-readonly")).toBe(false);
+  });
+
+  it("can be repeated on every edit without losing any", () => {
+    const { editor, doc, ytext } = setup();
+    doc.on("update", () => editor.setReadOnly(false));
+    for (const letter of "hello") {
+      const { length } = editor.view.state.doc;
+      editor.view.dispatch({ changes: { from: length, insert: letter } });
+    }
+    expect(ytext.toString()).toBe("hello");
+  });
+
+  it("can start that way", () => {
+    const parent = document.createElement("div");
+    const ytext = new Y.Doc().getText("content");
+    const editor = createEditor({ parent, ytext, readOnly: true });
+    open.push(editor);
+    expect(editor.view.state.readOnly).toBe(true);
+  });
+});

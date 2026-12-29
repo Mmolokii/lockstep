@@ -20,6 +20,18 @@ test("creates, renames, lists and opens a project", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Renamed");
 });
 
+test("a form can't be sent before the page is ready, which would put the name in the URL", async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.route("**/_next/static/chunks/**", (route) => route.abort());
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Create" })).toBeDisabled();
+  await page.getByLabel("New project").fill("Private plans");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/$/);
+});
+
 test("a project doesn't exist for anyone who isn't in it", async ({ page, browser }) => {
   await signIn(page);
   await page.getByLabel("New project").fill("Private plans");

@@ -1,10 +1,17 @@
 "use client";
 
 import { useState } from "react";
+import { forgetLinkSecret } from "../lib/link-secret.ts";
 import { countUnsaved, deleteRoomCopies } from "../lib/local-copies.ts";
 import { BUTTON, send } from "./api.ts";
 
-export function SignIn({ failed }: { failed: boolean }) {
+interface SignInProps {
+  failed: boolean;
+  /** The page to come back to. */
+  returnTo?: "/" | "/join";
+}
+
+export function SignIn({ failed, returnTo = "/" }: SignInProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(failed);
 
@@ -14,8 +21,8 @@ export function SignIn({ failed }: { failed: boolean }) {
     try {
       const response = await send("POST", "auth/sign-in/social", {
         provider: "github",
-        callbackURL: "/",
-        errorCallbackURL: "/?signin=failed",
+        callbackURL: returnTo,
+        errorCallbackURL: `${returnTo}?signin=failed`,
       });
       if (!response.ok) throw new Error(`sign-in answered ${response.status}`);
       const { url } = (await response.json()) as { url: string };
@@ -51,6 +58,7 @@ export function SignOut() {
       setStep("failed");
       return;
     }
+    forgetLinkSecret();
     if (await deleteRoomCopies()) location.replace("/");
     else setStep("copies-left");
   };

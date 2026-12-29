@@ -15,6 +15,8 @@ const FILENAME = "scratch.ts";
 export interface Room {
   docId: string;
   syncUrl: string;
+  /** The person was a viewer when the page loaded. The sync server says so if that changes. */
+  readOnly: boolean;
 }
 
 interface Props {
@@ -39,6 +41,7 @@ export function ScratchEditor({ room, canShare }: Props) {
       ? "dark"
       : "light";
     let cancelled = false;
+    let readOnly = room?.readOnly ?? false;
     let client: SyncClient | undefined;
     let stopListening: (() => void) | undefined;
 
@@ -50,6 +53,7 @@ export function ScratchEditor({ room, canShare }: Props) {
         ytext: local.text,
         filename: FILENAME,
         theme: initialTheme,
+        readOnly,
         label: FILENAME,
       });
       setTheme(initialTheme);
@@ -80,6 +84,9 @@ export function ScratchEditor({ room, canShare }: Props) {
         let unsaved = true;
         client.subscribe((state) => {
           setStatus(statusLabel(state));
+          const viewer = state.role === undefined ? readOnly : state.role === "viewer";
+          if (viewer !== readOnly) editor.current?.setReadOnly(viewer);
+          readOnly = viewer;
           confirmed ||= state.status === "synced";
           const now = !confirmed || state.pending > 0;
           if (now !== unsaved) noteUnsaved(room.docId, now);

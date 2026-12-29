@@ -73,6 +73,8 @@ export interface SyncState {
  */
 export type TokenAnswer = string | { readonly refused: "access-removed" | "signed-out" };
 
+type DeleteSet = ReturnType<typeof Y.createDeleteSet>;
+
 export interface SyncClientOptions {
   /** The sync server's origin, such as `wss://sync.example.com`. The room path is added. */
   url: string;
@@ -136,6 +138,8 @@ interface Pending {
   readonly to: Map<number, number>;
   /** Whether it deletes anything. Deletes don't move the state vector, so they need a fence. */
   readonly deletes: boolean;
+  /** Everything it deletes, for checking against what the server sends a viewer. */
+  readonly ds: DeleteSet;
   phase: "unsent" | "step2" | "live";
   seq: number;
 }
@@ -160,6 +164,8 @@ interface Connection {
   role: "viewer" | "editor" | undefined;
   /** Frames sent that the server acknowledges: step 2 and updates. */
   sent: number;
+  /** What the server has shown it holds. Kept only for a viewer with something pending. */
+  readonly known: { readonly to: Map<number, number>; ds: DeleteSet };
   /** The latest ack's state vector, as sent. */
   ackBytes: Uint8Array;
   fence: Fence | undefined;
@@ -179,9 +185,8 @@ function covers(ack: Map<number, number>, to: Map<number, number>): boolean {
   return true;
 }
 
-function hasDeletes(update: Uint8Array): boolean {
-  return Y.decodeUpdate(update).ds.clients.size > 0;
-}
+const includes = (all: DeleteSet, some: DeleteSet) =>
+  Y.equalDeleteSets(Y.mergeDeleteSets([all, some]), all);
 
 /**
  * Keeps one Y.Doc in sync with one room on the sync server, and reports a
@@ -232,7 +237,8 @@ export class SyncClient {
     // first handshake's ack: the server may never have seen it.
     const initial = Y.decodeStateVector(Y.encodeStateVector(options.doc));
     if (initial.size > 0) {
-      this.pendingUpdates.push({ to: initial, deletes: false, phase: "unsent", seq: 0 });
+      const ds = Y.createDeleteSetFromStructStore(options.doc.store);
+      this.pendingUpdates.push({ to: initial, deletes: false, ds, phase: "unsent", seq: 0 });
     }
     options.doc.on("update", this.onLocalUpdate);
     this.reconnectOptions = { ...DEFAULT_RECONNECT, ...options.reconnect };
@@ -320,6 +326,7 @@ export class SyncClient {
       stage: "token",
       role: undefined,
       sent: 0,
+      known: { to: new Map(), ds: Y.createDeleteSet() },
       ackBytes: new Uint8Array([0]),
       fence: undefined,
       fencedSeq: 0,
@@ -432,6 +439,10 @@ export class SyncClient {
           this.fail(conn, "malformed server update");
           return;
         }
+        this.settleViewer(conn, () => ({
+          to: Y.parseUpdateMeta(message.update).to,
+          ds: Y.decodeUpdate(message.update).ds,
+        }));
         break;
       case "ack":
         this.onAck(conn, message.stateVector);
@@ -482,6 +493,7 @@ export class SyncClient {
     }
     if (conn.stage !== "handshaking" && conn.stage !== "open") return;
     conn.ackBytes = encoded;
+    this.settleViewer(conn, () => ({ to: ack, ds: Y.createDeleteSet() }));
     if (conn.stage === "handshaking") {
       // The first ack follows the step 2 (the server sends none before it), so
       // it covers everything the step 2 carried.
@@ -515,9 +527,10 @@ export class SyncClient {
   private onLocalUpdate = (update: Uint8Array, origin: unknown): void => {
     if (origin === this) return;
     const to = Y.parseUpdateMeta(update).to;
-    const deletes = hasDeletes(update);
+    const { ds } = Y.decodeUpdate(update);
+    const deletes = ds.clients.size > 0;
     if (to.size === 0 && !deletes) return;
-    const pending: Pending = { to, deletes, phase: "unsent", seq: 0 };
+    const pending: Pending = { to, deletes, ds, phase: "unsent", seq: 0 };
     this.pendingUpdates.push(pending);
     const conn = this.conn;
     if (conn?.stage === "open" && conn.role === "editor") {
@@ -562,6 +575,26 @@ export class SyncClient {
     }, delay);
   }
 
+  /**
+   * A viewer sends nothing, so an `ack` can't cover its local content. But that
+   * is normally the server's own: a stored copy, or an update that reached this
+   * browser's other tab first. It's pending only until the server shows it has
+   * it too. Edits from before someone became a viewer never settle.
+   */
+  private settleViewer(
+    conn: Connection,
+    read: () => { to: Map<number, number>; ds: DeleteSet },
+  ): void {
+    if (conn.role !== "viewer" || this.pendingUpdates.length === 0) return;
+    const { to, ds } = read();
+    const { known } = conn;
+    for (const [client, clock] of to) {
+      known.to.set(client, Math.max(known.to.get(client) ?? 0, clock));
+    }
+    known.ds = Y.mergeDeleteSets([known.ds, ds]);
+    this.settle((p) => covers(known.to, p.to) && includes(known.ds, p.ds));
+  }
+
   private settle(done: (p: Pending) => boolean): void {
     for (let i = this.pendingUpdates.length - 1; i >= 0; i--) {
       if (done(this.pendingUpdates[i] as Pending)) this.pendingUpdates.splice(i, 1);
@@ -582,7 +615,6 @@ export class SyncClient {
     this.emit();
   }
 
-  /** Forgets the connection. Whatever it had sent but not had acknowledged goes back to unsent. */
   /** One heartbeat: a ping, and a deadline for its pong. */
   private beat(conn: Connection): void {
     if (conn.awaiting !== undefined) return; // a timeout longer than the interval
@@ -615,6 +647,7 @@ export class SyncClient {
     return this.nonce;
   }
 
+  /** Forgets the connection. Whatever it had sent but not had acknowledged goes back to unsent. */
   private detach(conn: Connection): void {
     if (conn.fenceTimer !== undefined) clearTimeout(conn.fenceTimer);
     if (conn.heartbeat !== undefined) clearInterval(conn.heartbeat);
