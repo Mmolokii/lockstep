@@ -5,6 +5,7 @@ import type { SyncClient } from "@lockstep/sync-client";
 import { useEffect, useRef, useState } from "react";
 import { noteUnsaved, onSignedOut, roomCopyName } from "../../lib/local-copies.ts";
 import { openLocalDoc } from "../../lib/local-doc.ts";
+import { pageNonce } from "../../lib/page-nonce.ts";
 import { fetchRoomToken, isReadOnly, statusLabel } from "../../lib/room.ts";
 import { ShareButton } from "./share-button.tsx";
 
@@ -55,6 +56,7 @@ export function ScratchEditor({ room, canShare }: Props) {
         theme: initialTheme,
         readOnly,
         label: FILENAME,
+        cspNonce: pageNonce(),
       });
       setTheme(initialTheme);
       setReady(true);

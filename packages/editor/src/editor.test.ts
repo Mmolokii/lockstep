@@ -116,6 +116,16 @@ describe("theme", () => {
   });
 });
 
+it("puts the page's nonce on its styles", () => {
+  const parent = document.body.appendChild(document.createElement("div"));
+  const ytext = new Y.Doc().getText("t");
+  open.push(createEditor({ parent, ytext, cspNonce: "abc" }));
+  const nonces = [...document.querySelectorAll("style")].map((style) =>
+    style.getAttribute("nonce"),
+  );
+  expect(nonces).toContain("abc");
+});
+
 describe("keyboard", () => {
   it("Mod-z undoes this client's edit but never a collaborator's", () => {
     const { editor, ytext, doc } = setup({ text: "base" });

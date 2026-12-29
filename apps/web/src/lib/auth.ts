@@ -5,6 +5,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import type { AuthConfig } from "./auth-config.ts";
 import { logEvent, withoutValues } from "./log.ts";
+import { displayName } from "./names.ts";
 
 export interface User {
   readonly id: string;
@@ -105,7 +106,7 @@ export function createAuth(config: AuthConfig, db: Database, limit: RateLimiter)
           if (profile === null) return null;
           return {
             user: {
-              name: profile.name || profile.login,
+              name: displayName(profile.name, profile.login),
               githubLogin: profile.login,
               image: profile.avatar_url,
               // .invalid never resolves (RFC 2606).

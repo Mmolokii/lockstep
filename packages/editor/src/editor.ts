@@ -38,6 +38,8 @@ export interface EditorOptions {
   readonly readOnly?: boolean;
   /** Accessible name for the editing surface, e.g. the file name. */
   readonly label?: string;
+  /** For pages whose Content Security Policy allows only styles with this nonce. */
+  readonly cspNonce?: string | undefined;
 }
 
 export interface Editor {
@@ -67,7 +69,7 @@ const themeExtension = (theme: Theme): Extension =>
  */
 export function createEditor(options: EditorOptions): Editor {
   const { parent, ytext, filename, theme = "light", awareness, label } = options;
-  const { readOnly = false } = options;
+  const { readOnly = false, cspNonce } = options;
   const readOnlySlot = new Compartment();
   const languageSlot = new Compartment();
   const themeSlot = new Compartment();
@@ -95,6 +97,7 @@ export function createEditor(options: EditorOptions): Editor {
         highlightSelectionMatches(),
         keymap.of([...yUndoManagerKeymap, ...searchKeymap, ...defaultKeymap, indentWithTab]),
         EditorView.contentAttributes.of({ "aria-label": label ?? filename ?? "Code editor" }),
+        cspNonce === undefined ? [] : EditorView.cspNonce.of(cspNonce),
         yCollab(ytext, awareness ?? null, { undoManager }),
         readOnlySlot.of(EditorState.readOnly.of(readOnly)),
         languageSlot.of([]),

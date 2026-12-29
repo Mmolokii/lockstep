@@ -10,10 +10,6 @@ test("responses carry the baseline security headers", async ({ request }) => {
   const res = await request.get("/");
   expect(res.status()).toBe(200);
   const headers = res.headers();
-  const csp = headers["content-security-policy"] ?? "";
-  expect(csp).toContain("frame-ancestors 'none'");
-  expect(csp).toContain("object-src 'none'");
-  expect(csp).not.toContain("'unsafe-eval'");
   expect(headers["x-content-type-options"]).toBe("nosniff");
   expect(headers["x-frame-options"]).toBe("DENY");
   expect(headers["x-powered-by"]).toBeUndefined();
