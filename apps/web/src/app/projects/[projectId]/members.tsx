@@ -44,9 +44,7 @@ export function Members({ projectId, me, members, manage }: Props) {
     setMessage(`${member.name} removed${also ? ", and the link revoked" : ""}.${closing(closed)}`);
   };
 
-  const leave = async () => {
-    if (await run<Answer>("POST", "leave", {}, { 409: LAST_OWNER })) location.assign("/");
-  };
+  const leave = () => run<Answer>("POST", "leave", {}, { 409: LAST_OWNER }, "/");
 
   const allow = async (person: RemovedPerson) => {
     if (await run("DELETE", `removed/${person.userId}`)) {

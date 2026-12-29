@@ -9,12 +9,16 @@ export function useChange(projectId: string) {
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
 
-  /** Sends one change, then shows the page as it is now. Undefined if it was refused. */
+  /**
+   * Sends one change, then shows the page as it is now, or goes to `next`: never
+   * both, because a refresh can win over leaving the page. Undefined if it was refused.
+   */
   const run = async <T>(
     method: "POST" | "PATCH" | "DELETE",
     path: string,
     body: object = {},
     special: Record<number, string> = {},
+    next?: string,
   ): Promise<T | undefined> => {
     setBusy(true);
     setError(undefined);
@@ -23,7 +27,8 @@ export function useChange(projectId: string) {
       const response = await send(method, `projects/${projectId}/${path}`, body);
       if (response.ok) {
         const answer = (await response.json()) as T;
-        router.refresh();
+        if (next === undefined) router.refresh();
+        else location.assign(next);
         return answer;
       }
       setError(problem(response.status, special));
