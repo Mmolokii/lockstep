@@ -344,7 +344,7 @@ BUILD_PROMPT chose better-auth. It passed the checks above with two settings cha
 | `sync` doesn't answer the notice | "Open sessions close within a minute" | The 60 s check |
 | Signing key leaked | Anyone holding it can open any document whose ID they know | Rotate at once: remove the old public key from `sync` first, then restart it to close every socket |
 
-**New metrics:** `lockstep_sync_grants_ended_total{source="notice"|"check"}`, the age of the last successful check, and sockets closed at their hour. A rising `check` count means notices are being lost. **Alert (M7):** no successful check for 5 minutes.
+**New metrics:** `lockstep_sync_grants_ended_total{source="notice"|"check"|"startup"}`, the age of the last successful check (`lockstep_sync_grant_check_age_seconds`), and sockets closed at their hour. A rising `check` count means notices are being lost. **Alert (M7):** no successful check for 5 minutes.
 
 ## Testing and verification
 
@@ -375,10 +375,10 @@ BUILD_PROMPT chose better-auth. It passed the checks above with two settings cha
 ## Open questions
 
 1. **Is one hour right for re-authentication?** It bounds the damage of a stolen session, and costs each open tab one short reconnect. **Answered in #75: yes.** Over 492 reconnects to a local server with Postgres, the gap was 245 ms at the median and 504 ms at most (Apple M4, 20 clients, documents of 50 KB, tokens signed locally, so without a network or `web`). Up to 500 ms of it is the client's random wait; connecting and syncing took 10 ms at most. Typing carries on meanwhile.
-2. **Does the 60 s check keep Neon awake?** Yes, whenever anyone is connected. Proposal: check only while there are open sockets, so an idle system still sleeps. Watch the cost with #55.
+2. **Does the 60 s check keep Neon awake?** Yes, whenever anyone is connected. **Built that way in #77:** it checks only while there are open sockets, so an idle system still sleeps. Watch the cost with #55.
 
 ## Decisions to record
 
 - **ADR 0006,** revised to match this RFC and accepted once built (#72).
 - **ADR 0015** is confirmed.
-- **A new ADR** for ending access: grants, the signed notice, and the check in Postgres (#77).
+- **[ADR 0019](../adr/0019-end-access-with-a-signed-notice-and-a-check.md)** for ending access: grants, the signed notice, and the check in Postgres (#77).

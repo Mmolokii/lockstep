@@ -35,3 +35,4 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0016](0016-repair-out-of-order-delivery-with-state-vectors.md) | Every path that can reorder Yjs updates ends with a state-vector exchange | Accepted |
 | [0017](0017-synced-covers-deletes-with-a-ping-fence.md) | "Synced" counts local updates; deletes wait for a ping fence | Accepted |
 | [0018](0018-check-a-writer-epoch-on-every-write.md) | A writer epoch, checked on every write to a document | Accepted |
+| [0019](0019-end-access-with-a-signed-notice-and-a-check.md) | End access with a signed notice, and a check in Postgres behind it | Accepted |

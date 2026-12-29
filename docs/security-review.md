@@ -22,7 +22,8 @@
 | Every message checked against the token's role; a viewer can't change a document | ✅ #74 | `viewer.property.test.ts` (random edits and broken frames), `storage.integration.test.ts` (nothing stored) |
 | Access checked again every hour, even on an open socket | ✅ #75 | `connection.test.ts` ("the hourly check"); `restart.integration.test.ts` (typing through it) |
 | Share links: 128 random bits, stored only as a hash, never sent in a URL; expiry, revoking, and a removed person can't come back by one | ✅ #76 | `links.integration.test.ts` in `packages/db` and `apps/web`; `share-links.spec.ts` checks every address the browser requests |
-| Ending access at once | ⏳ M5 | ADR 0006, #77 |
+| Ending access at once: open sockets close, old tokens are refused, and a lost notice is caught within a minute. Notices are signed and can't pass for tokens | ✅ #77 | `members.integration.test.ts` in `apps/web` (real routes, real sync server); `notices.test.ts`; `ended-grants.test.ts`; [ADR 0019](adr/0019-end-access-with-a-signed-notice-and-a-check.md) |
+| Only an owner changes roles or removes people, checked again under a lock. A project always keeps an owner | ✅ #77 | `members.integration.test.ts` in `packages/db` (two owners at the same moment) |
 | Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
 | STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |
 
