@@ -93,6 +93,9 @@ test("an editor link lets someone write, until it's revoked", async ({ page, bro
   await expect(page.getByText("Link revoked, and 1 person removed")).toBeVisible();
   await expect(page.getByText("Can edit")).toHaveCount(0);
 
+  // The document they still have open.
+  await expect(status(other)).toHaveText("Access removed");
+  await expect(editor(other)).toHaveAttribute("aria-readonly", "true");
   expect((await other.goto(`/scratch?doc=${docId}`))?.status()).toBe(404);
   await other.goto(link);
   await expect(broken(other)).toBeVisible();

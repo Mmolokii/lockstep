@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { documents, projectMembers, projects, type Role, rateLimits } from "@lockstep/db/schema";
-import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
-import { asRole } from "@lockstep/db/testing";
-import { createTokenVerifier, type SyncServer, startSyncServer } from "@lockstep/sync";
 import { connectClient } from "@lockstep/sync/testing";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -16,8 +13,6 @@ import type { Server } from "./server.ts";
 // only the public key and its own database role decides who gets in.
 let app: Awaited<ReturnType<typeof startApp>>;
 let server: Server;
-let sync: SyncServer;
-let store: PostgresStore;
 let ana: Person;
 let ben: Person;
 let project: string;
@@ -27,15 +22,8 @@ beforeAll(async () => {
   server = app.server;
   ana = await app.person(1, "ana");
   ben = await app.person(2, "ben");
-  store = createPostgresStore({ connectionString: asRole(app.databaseUrl, "lockstep_sync") });
-  const verifier = createTokenVerifier(app.publicKeys);
-  sync = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 10 });
 });
-afterAll(async () => {
-  await sync.close();
-  await store.close();
-  await app.close();
-});
+afterAll(() => app.close());
 beforeEach(async () => {
   await server.db.delete(projects);
   await server.db.delete(rateLimits);
@@ -66,7 +54,7 @@ async function tokenOf(person: Person, docId: string): Promise<string> {
   expect(response.status).toBe(200);
   return ((await response.json()) as { token: string }).token;
 }
-const open = (token: string, docId: string) => connectClient({ port: sync.port, docId, token });
+const open = (token: string, docId: string) => connectClient({ port: app.sync.port, docId, token });
 const textOf = (client: ReturnType<typeof open>) => client.doc.getText("content");
 
 describe("opening a document", () => {
@@ -101,7 +89,7 @@ describe("opening a document", () => {
     const response = await ask(ana, docId);
     expect(response.headers.get("cache-control")).toBe("no-store");
     const { token, url } = (await response.json()) as { token: string; url: string };
-    expect(url).toBe("wss://sync.lockstep.example");
+    expect(url).toBe(`ws://127.0.0.1:${app.sync.port}`);
     expect((await open(token, other).closed).code).toBe(4403);
   });
 

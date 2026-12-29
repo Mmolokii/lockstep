@@ -1,4 +1,10 @@
-import type { AppendResult, DeleteResult, DocumentStore, SavedDocument } from "@lockstep/db/store";
+import type {
+  AppendResult,
+  DeleteResult,
+  DocumentStore,
+  RecentlyEnded,
+  SavedDocument,
+} from "@lockstep/db/store";
 
 /** A write waiting for the test to decide its outcome. */
 export interface HeldWrite {
@@ -31,6 +37,17 @@ export class HeldStore implements DocumentStore {
 
   /** No document at all: loading finds nothing. */
   missing = false;
+
+  /** What a check for ended access finds. */
+  ended: RecentlyEnded["grants"] = [];
+  /** The `since` of every check so far. */
+  readonly checks: (Date | undefined)[] = [];
+
+  async endedGrants(since?: Date): Promise<RecentlyEnded> {
+    this.checks.push(since);
+    if (this.down) throw new Error("down");
+    return { asOf: new Date(), grants: this.ended };
+  }
 
   async load(): Promise<SavedDocument | undefined> {
     if (this.missing) return undefined;

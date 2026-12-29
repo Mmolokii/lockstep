@@ -47,6 +47,7 @@ describe("the database roles", () => {
       doc_snapshots: "",
       doc_updates: "",
       documents: "SELECT INSERT DELETE",
+      ended_grants: "SELECT INSERT DELETE",
       project_blocks: "SELECT INSERT DELETE",
       project_members: EVERYTHING,
       projects: EVERYTHING,
@@ -64,6 +65,7 @@ describe("the database roles", () => {
       doc_snapshots: "SELECT INSERT DELETE",
       doc_updates: "SELECT INSERT DELETE",
       documents: "SELECT",
+      ended_grants: "SELECT",
       project_blocks: "",
       project_members: "",
       projects: "",
@@ -83,6 +85,9 @@ describe("the database roles", () => {
       "SELECT token FROM sessions",
       "SELECT email FROM users",
       "SELECT token_hash FROM share_links",
+      // Would let someone removed back in, or shut others out.
+      "DELETE FROM ended_grants",
+      "INSERT INTO ended_grants (grant_id, reason) VALUES (gen_random_uuid(), 'removed')",
       "INSERT INTO project_members (project_id, user_id, role) VALUES (gen_random_uuid(), gen_random_uuid(), 'owner')",
       "INSERT INTO documents (id) VALUES (gen_random_uuid())",
       // Into a project the attacker is a member of.

@@ -101,6 +101,7 @@ describe("SyncMetrics", () => {
       oldestUnsavedMs: () => 0,
       unsavedBytes: () => 0,
       draining: () => false,
+      grantCheckAgeMs: () => 2_500,
     });
     const samples = parse(m.render());
     m.stop();
@@ -128,7 +129,9 @@ describe("SyncMetrics", () => {
       oldestUnsavedMs: () => 1_500,
       unsavedBytes: () => 42,
       draining: () => false,
+      grantCheckAgeMs: () => 2_500,
     });
+    m.ended("check", 3);
     m.flushed(30);
     m.flushFailed();
     m.flushFailed();
@@ -142,6 +145,9 @@ describe("SyncMetrics", () => {
     const value = (name: string) => samples.get(`lockstep_sync_${name}`);
     expect(value("oldest_unsaved_edit_seconds")).toBe(1.5);
     expect(value("unsaved_bytes")).toBe(42);
+    expect(value('grants_ended_total{source="check"}')).toBe(3);
+    expect(value('grants_ended_total{source="notice"}')).toBe(0);
+    expect(value("grant_check_age_seconds")).toBe(2.5);
     expect(value("flush_duration_seconds_sum")).toBe(0.03);
     expect(value('flush_duration_seconds_bucket{le="0.025"}')).toBe(0);
     expect(value('flush_duration_seconds_bucket{le="0.05"}')).toBe(1);
@@ -166,6 +172,7 @@ describe("SyncMetrics", () => {
       oldestUnsavedMs: () => 0,
       unsavedBytes: () => 0,
       draining: () => false,
+      grantCheckAgeMs: () => 2_500,
     });
     // Block the loop for ~60 ms, then let the monitor sample.
     await new Promise((r) => setTimeout(r, 30));

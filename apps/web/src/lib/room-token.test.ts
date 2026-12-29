@@ -1,9 +1,16 @@
 // @vitest-environment node
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { Role } from "@lockstep/db/schema";
 import { createTokenVerifier } from "@lockstep/sync";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { issuerFromEnv, TOKEN_TTL_SECONDS, type TokenIssuer } from "./room-token.ts";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GRANTS_PER_NOTICE,
+  issuerFromEnv,
+  TOKEN_TTL_SECONDS,
+  type TokenIssuer,
+} from "./room-token.ts";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const der = (key: typeof privateKey) =>
@@ -93,5 +100,90 @@ describe("a room token", () => {
     // The sync server allows 30 s for clocks that differ.
     vi.advanceTimersByTime((TOKEN_TTL_SECONDS + 31) * 1000);
     expect(verifier.verify(a)).toEqual({ ok: false, reason: "expired" });
+  });
+});
+
+describe("telling the sync server that access ended", () => {
+  const received: string[] = [];
+  let answer: (response: ServerResponse) => void;
+  const http = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      received.push(`${request.method} ${request.url}`, body);
+      answer(response);
+    });
+  });
+  let web: TokenIssuer;
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    const { port } = http.address() as AddressInfo;
+    web = issuerFromEnv({ ...ENV, SYNC_PUBLIC_URL: `ws://127.0.0.1:${port}` }) as TokenIssuer;
+  });
+  beforeEach(() => {
+    received.length = 0;
+    answer = (response) => response.writeHead(204).end();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterAll(() => {
+    http.closeAllConnections();
+    http.close();
+  });
+
+  it("sends a notice it accepts, with nothing in the URL", async () => {
+    const grantIds = [randomUUID(), randomUUID()];
+    expect(await web.tellEnded({ reason: "changed", grantIds })).toBe(true);
+    const [line, body] = received;
+    expect(line).toBe("POST /internal/ended-grants");
+    const result = verifier.verifyNotice(body as string);
+    expect(result).toMatchObject({ ok: true, notice: { grants: grantIds, reason: "changed" } });
+    const left = (result.ok ? result.notice.exp : 0) - Date.now() / 1000;
+    expect(left).toBeGreaterThan(50);
+    expect(left).toBeLessThanOrEqual(60);
+  });
+
+  it("sends nothing when nothing ended, and splits a long list to fit", async () => {
+    expect(await web.tellEnded({ reason: "removed", grantIds: [] })).toBe(true);
+    expect(received).toEqual([]);
+    const grantIds = Array.from({ length: 2 * GRANTS_PER_NOTICE + 1 }, () => randomUUID());
+    expect(await web.tellEnded({ reason: "removed", grantIds })).toBe(true);
+    const bodies = received.filter((_, i) => i % 2 === 1);
+    expect(bodies).toHaveLength(3);
+    const named = bodies.flatMap((body) => {
+      expect(body.length).toBeLessThan(64 * 1024);
+      const result = verifier.verifyNotice(body);
+      return result.ok ? result.notice.grants : [];
+    });
+    expect(named.sort()).toEqual(grantIds.sort());
+  });
+
+  it.each<[string, (response: ServerResponse) => void]>([
+    ["is refused", (response) => response.writeHead(401).end()],
+    ["is sent elsewhere", (response) => response.writeHead(307, { location: "/x" }).end()],
+    ["gets another server's answer", (response) => response.writeHead(200).end("hello")],
+    ["is cut off", (response) => response.destroy()],
+  ])("says so when the notice %s, without logging it", async (_, fail) => {
+    answer = fail;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const grantIds = [randomUUID()];
+    expect(await web.tellEnded({ reason: "removed", grantIds })).toBe(false);
+    expect(received).toHaveLength(2);
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.join()).toContain("missed that access ended");
+    expect(warn.mock.calls.join()).not.toContain(received[1]);
+  });
+
+  it("gives up after 2 seconds", async () => {
+    answer = () => undefined;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const startedAt = performance.now();
+    expect(await web.tellEnded({ reason: "removed", grantIds: [randomUUID()] })).toBe(false);
+    const took = performance.now() - startedAt;
+    expect(took).toBeGreaterThan(1_900);
+    expect(took).toBeLessThan(3_000);
   });
 });

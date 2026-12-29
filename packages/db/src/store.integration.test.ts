@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrateDatabase } from "./migrate.ts";
@@ -232,5 +233,41 @@ describe("the Postgres store", () => {
     } finally {
       await watched.close();
     }
+  });
+});
+
+describe("access that ended", () => {
+  const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+  const end = (grantId: string, reason: string, ago: string) =>
+    client.query("INSERT INTO ended_grants VALUES ($1, $2, now() - $3::interval)", [
+      grantId,
+      reason,
+      ago,
+    ]);
+  const ids = async (since?: Date) =>
+    (await store.endedGrants(since)).grants.map((g) => g.grantId).sort();
+  afterEach(() => client.query("DELETE FROM ended_grants"));
+
+  it("is read for the last 10 minutes at first, with the database's time", async () => {
+    expect((await store.endedGrants()).grants).toEqual([]);
+    await end(a, "removed", "9 minutes 50 seconds");
+    await end(b, "changed", "1 second");
+    await end(c, "deleted", "10 minutes 1 second");
+    const { asOf, grants } = await store.endedGrants();
+    expect(grants).toHaveLength(2);
+    expect(grants).toContainEqual({ grantId: a, reason: "removed" });
+    expect(grants).toContainEqual({ grantId: b, reason: "changed" });
+    const { rows } = await client.query<{ now: Date }>("SELECT now()");
+    expect(Math.abs((rows[0]?.now.getTime() ?? 0) - asOf.getTime())).toBeLessThan(5_000);
+  });
+
+  it("is read from a minute before the last read, however long ago that was", async () => {
+    const { asOf } = await store.endedGrants();
+    await end(a, "removed", "50 seconds");
+    await end(b, "removed", "70 seconds");
+    await end(c, "removed", "30 minutes");
+    expect(await ids(asOf)).toEqual([a]);
+    // Postgres was away for an hour: everything since is still found.
+    expect(await ids(new Date(asOf.getTime() - 3_600_000))).toEqual([a, b, c].sort());
   });
 });

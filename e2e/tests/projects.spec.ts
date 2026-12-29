@@ -9,7 +9,7 @@ test("creates, renames, lists and opens a project", async ({ page }) => {
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("My <b>notes</b>");
   await expect(page).toHaveURL(/\/projects\/[0-9a-f-]{36}$/);
-  await expect(page.getByRole("listitem")).toHaveText(`${name} (${login}), owner`);
+  await expect(page.getByRole("listitem")).toContainText(`${name} (${login}), owner (you)`);
 
   await page.getByLabel("Project name").fill("Renamed");
   await page.getByRole("button", { name: "Rename" }).click();

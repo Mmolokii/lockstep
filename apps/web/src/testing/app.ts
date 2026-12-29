@@ -1,6 +1,8 @@
 import { generateKeyPairSync } from "node:crypto";
 import { migrateDatabase } from "@lockstep/db";
+import { createPostgresStore } from "@lockstep/db/store";
 import { asRole, createTestDatabase } from "@lockstep/db/testing";
+import { createTokenVerifier, startSyncServer } from "@lockstep/sync";
 import { vi } from "vitest";
 import { getServer, type Server } from "../lib/server.ts";
 import { signInAs } from "./sign-in.ts";
@@ -12,11 +14,16 @@ export interface Person {
   readonly cookie: string;
 }
 
-/** What the routes run on, for real: settings, sessions and Postgres. Only GitHub is fake. */
+/** What the routes run on, for real: settings, sessions, Postgres and the sync server. Only GitHub is fake. */
 export async function startApp() {
   const database = await createTestDatabase();
   await migrateDatabase(database.url);
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const publicKeys = new Map([["test", publicKey]]);
+  const store = createPostgresStore({ connectionString: asRole(database.url, "lockstep_sync") });
+  const verifier = createTokenVerifier(publicKeys);
+  // The usual minute between checks, so what closes sockets sooner is the notice.
+  const sync = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 10 });
   const env = {
     // With only what the web role may do, as in production.
     DATABASE_URL: asRole(database.url, "lockstep_web"),
@@ -24,7 +31,7 @@ export async function startApp() {
     BETTER_AUTH_SECRET: "s".repeat(32),
     GITHUB_CLIENT_ID: "id",
     GITHUB_CLIENT_SECRET: "secret",
-    SYNC_PUBLIC_URL: "wss://sync.lockstep.example",
+    SYNC_PUBLIC_URL: `ws://127.0.0.1:${sync.port}`,
     ROOM_TOKEN_KID: "test",
     ROOM_TOKEN_PRIVATE_KEY: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64"),
   };
@@ -34,7 +41,9 @@ export async function startApp() {
     server,
     /** The database without the web role's limits. */
     databaseUrl: database.url,
-    publicKeys: new Map([["test", publicKey]]),
+    sync,
+    store,
+    verifier,
     person: async (id: number, login: string): Promise<Person> => {
       const cookie = await signInAs(server, { id, login, name: login });
       const user = await server.auth.userFrom(new Headers({ cookie }));
@@ -43,6 +52,8 @@ export async function startApp() {
     close: async () => {
       vi.unstubAllEnvs();
       await server.close();
+      await sync.close();
+      await store.close();
       await database.drop();
     },
   };

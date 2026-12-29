@@ -6,7 +6,7 @@ import { createTokenVerifier } from "./tokens.ts";
 
 const config = loadConfig(process.env);
 const log = createLogger({ level: config.logLevel });
-// It connects when the first document loads, so the server starts and stays ready without Postgres (ADR 0012).
+// Nothing waits for it to connect, so the server starts and stays ready without Postgres (ADR 0012).
 const store =
   config.databaseUrl === undefined
     ? undefined

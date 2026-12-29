@@ -59,8 +59,8 @@ describe("projects", () => {
     expect(await findProject(client.db, { projectId: first, userId: ben })).toEqual(seen);
     expect((await listProjects(client.db, ben)).map((p) => p.id)).toEqual([other, first]);
     expect(await listMembers(client.db, first)).toEqual([
-      { userId: ana, name: "Ana", githubLogin: "ana", role: "owner" },
-      { userId: ben, name: "Ben", githubLogin: "ben", role: "viewer" },
+      { userId: ana, name: "Ana", githubLogin: "ana", role: "owner", linkId: null },
+      { userId: ben, name: "Ben", githubLogin: "ben", role: "viewer", linkId: null },
     ]);
   });
 

@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
+import { EndedGrants } from "./ended-grants.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import { noopConnectionMetrics } from "./metrics.ts";
 import { RoomRegistry } from "./room.ts";
@@ -46,7 +47,9 @@ class FakePeer implements Peer {
 }
 
 let rooms: RoomRegistry;
+let ended: EndedGrants;
 beforeEach(() => {
+  ended = new EndedGrants({ checkMs: HOUR, log: silentLogger });
   rooms = new RoomRegistry(1000);
 });
 afterEach(() => {
@@ -60,6 +63,7 @@ function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
     peer,
     rooms,
     verifier,
+    ended,
     authTimeoutMs: 5000,
     maxMessageBytes: 4096,
     maxBufferedBytes: 10_000,

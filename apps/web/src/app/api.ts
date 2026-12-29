@@ -26,3 +26,6 @@ export function problem(status?: number, special: Record<number, string> = {}): 
 
 export const BUTTON =
   "rounded border border-neutral-300 px-3 py-1 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800";
+
+export const FIELD =
+  "rounded border border-neutral-300 bg-white px-2 py-1 dark:border-neutral-700 dark:bg-neutral-950";

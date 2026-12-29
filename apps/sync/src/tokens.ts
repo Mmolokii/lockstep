@@ -1,4 +1,6 @@
 import { createPublicKey, type KeyObject, sign, verify } from "node:crypto";
+import type { EndReason } from "@lockstep/db/store";
+import { CLOSE_FOR } from "./ended-grants.ts";
 
 /**
  * Room tokens (ADR 0006, format in ADR 0015): JWS compact serialisation,
@@ -36,11 +38,25 @@ export type VerifyFailure =
 
 export type VerifyResult = { ok: true; claims: RoomClaims } | { ok: false; reason: VerifyFailure };
 
+/** What `web` says when access ends (RFC 0003). */
+export interface EndedNotice {
+  readonly grants: readonly string[];
+  readonly reason: EndReason;
+  /** Expiry, seconds since the epoch. */
+  readonly exp: number;
+}
+
+export type VerifyNoticeResult =
+  | { ok: true; notice: EndedNotice }
+  | { ok: false; reason: VerifyFailure };
+
 export interface TokenVerifier {
   verify(token: string): VerifyResult;
+  verifyNotice(notice: string): VerifyNoticeResult;
 }
 
 const ROOM_TOKEN_TYPE = "JWT";
+const NOTICE_TYPE = "lockstep-ended+jwt";
 const PART = /^[A-Za-z0-9_-]+$/;
 /** Tolerated clock difference between `web` and `sync`. */
 const CLOCK_SKEW_SECONDS = 30;
@@ -74,6 +90,15 @@ function parseClaims(payload: unknown): RoomClaims | undefined {
   return { sub, doc, role, grant, exp, jti };
 }
 
+function parseNotice(payload: unknown): EndedNotice | undefined {
+  if (!isRecord(payload)) return undefined;
+  const { grants, reason, exp } = payload;
+  if (!Array.isArray(grants) || !grants.every(nonEmpty)) return undefined;
+  if (typeof reason !== "string" || !Object.hasOwn(CLOSE_FOR, reason)) return undefined;
+  if (typeof exp !== "number" || !Number.isSafeInteger(exp)) return undefined;
+  return { grants, reason: reason as EndReason, exp };
+}
+
 /**
  * @param publicKeys key ID → Ed25519 public key. Holding more than one key is
  *   how rotation works: the current key and the previous one.
@@ -88,38 +113,59 @@ export function createTokenVerifier(
       throw new Error(`room token key "${kid}" is not an Ed25519 public key`);
     }
   }
+  /** `web` signs two things with one key, so each says what it is, and neither passes for the other. */
+  function open<T extends { readonly exp: number }>(
+    signed: string,
+    type: string,
+    parse: (payload: unknown) => T | undefined,
+  ): { ok: true; payload: T } | { ok: false; reason: VerifyFailure } {
+    const parts = signed.split(".");
+    if (parts.length !== 3 || !parts.every((p) => PART.test(p))) {
+      return { ok: false, reason: "malformed" };
+    }
+    const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
+    const header = decodeJson(headerPart);
+    if (!isRecord(header)) return { ok: false, reason: "malformed" };
+    if (header.alg !== "EdDSA") return { ok: false, reason: "unsupported-algorithm" };
+    if (header.typ !== type) return { ok: false, reason: "wrong-type" };
+    const key = typeof header.kid === "string" ? publicKeys.get(header.kid) : undefined;
+    if (key === undefined) return { ok: false, reason: "unknown-key" };
+
+    const signature = Buffer.from(signaturePart, "base64url");
+    if (!verify(null, Buffer.from(`${headerPart}.${payloadPart}`), key, signature)) {
+      return { ok: false, reason: "bad-signature" };
+    }
+    const payload = parse(decodeJson(payloadPart));
+    if (payload === undefined) return { ok: false, reason: "invalid-claims" };
+    if (payload.exp + CLOCK_SKEW_SECONDS <= now()) return { ok: false, reason: "expired" };
+    return { ok: true, payload };
+  }
+
   return {
     verify(token) {
-      const parts = token.split(".");
-      if (parts.length !== 3 || !parts.every((p) => PART.test(p))) {
-        return { ok: false, reason: "malformed" };
-      }
-      const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
-      const header = decodeJson(headerPart);
-      if (!isRecord(header)) return { ok: false, reason: "malformed" };
-      if (header.alg !== "EdDSA") return { ok: false, reason: "unsupported-algorithm" };
-      // `web` signs other things with the same key. None of them may pass for a room token.
-      if (header.typ !== ROOM_TOKEN_TYPE) return { ok: false, reason: "wrong-type" };
-      const key = typeof header.kid === "string" ? publicKeys.get(header.kid) : undefined;
-      if (key === undefined) return { ok: false, reason: "unknown-key" };
-
-      const signed = Buffer.from(`${headerPart}.${payloadPart}`);
-      const signature = Buffer.from(signaturePart, "base64url");
-      if (!verify(null, signed, key, signature)) return { ok: false, reason: "bad-signature" };
-
-      const claims = parseClaims(decodeJson(payloadPart));
-      if (claims === undefined) return { ok: false, reason: "invalid-claims" };
-      if (claims.exp + CLOCK_SKEW_SECONDS <= now()) return { ok: false, reason: "expired" };
-      return { ok: true, claims };
+      const result = open(token, ROOM_TOKEN_TYPE, parseClaims);
+      return result.ok ? { ok: true, claims: result.payload } : result;
+    },
+    verifyNotice(notice) {
+      const result = open(notice, NOTICE_TYPE, parseNotice);
+      return result.ok ? { ok: true, notice: result.payload } : result;
     },
   };
 }
 
+function signAs(type: string, payload: object, privateKey: KeyObject, kid: string): string {
+  const head = `${encodePart({ alg: "EdDSA", typ: type, kid })}.${encodePart(payload)}`;
+  return `${head}.${sign(null, Buffer.from(head), privateKey).toString("base64url")}`;
+}
+
 /** Signs a room token, for tests and the verify CLI. `web` has its own: apps/web/src/lib/room-token.ts. */
 export function signRoomToken(claims: RoomClaims, privateKey: KeyObject, kid: string): string {
-  const head = `${encodePart({ alg: "EdDSA", typ: ROOM_TOKEN_TYPE, kid })}.${encodePart(claims)}`;
-  const signature = sign(null, Buffer.from(head), privateKey).toString("base64url");
-  return `${head}.${signature}`;
+  return signAs(ROOM_TOKEN_TYPE, claims, privateKey, kid);
+}
+
+/** Signs an "access ended" notice, for the same uses. */
+export function signNotice(notice: EndedNotice, privateKey: KeyObject, kid: string): string {
+  return signAs(NOTICE_TYPE, notice, privateKey, kid);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { revokeLink } from "@lockstep/db/links";
-import { z } from "zod";
 import { changeProject } from "../../../../../../lib/change.ts";
+import { emptyInput } from "../../../../../../lib/project-input.ts";
 import { isUuid } from "../../../../../../lib/uuid.ts";
 
 export const dynamic = "force-dynamic";
@@ -9,13 +9,15 @@ export const runtime = "nodejs";
 /** Revokes a share link, and removes everyone whose access came from it. */
 export const DELETE = changeProject(
   "links.manage",
-  { limit: { name: "revoke", window: 60, max: 30 }, body: z.strictObject({}) },
+  { limit: { name: "revoke", window: 60, max: 30 }, body: emptyInput },
   async ({ server, project, params: { linkId } }) => {
-    const removed = isUuid(linkId)
+    const ended = isUuid(linkId)
       ? await revokeLink(server.db, { projectId: project.id, linkId })
       : undefined;
-    return removed === undefined
-      ? Response.json({ error: "not found" }, { status: 404 })
-      : Response.json({ removed });
+    if (ended === undefined) return Response.json({ error: "not found" }, { status: 404 });
+    return Response.json({
+      removed: ended.grantIds.length,
+      closed: await server.tellEnded(ended),
+    });
   },
 );

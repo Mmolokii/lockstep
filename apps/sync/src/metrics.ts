@@ -1,5 +1,6 @@
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { CloseCode, isCloseCode, type Message } from "@lockstep/protocol";
+import { END_SOURCES, type EndSource } from "./ended-grants.ts";
 import { Counter, Gauge, Histogram, Registry } from "./metrics-registry.ts";
 import type { VerifyFailure } from "./tokens.ts";
 import type { LostReason } from "./writer.ts";
@@ -36,7 +37,7 @@ export const REJECT_REASONS = [
 ] as const;
 export type RejectReason = (typeof REJECT_REASONS)[number];
 
-export type AuthFailure = VerifyFailure | "wrong-room" | "timeout";
+export type AuthFailure = VerifyFailure | "wrong-room" | "access-ended" | "timeout";
 const AUTH_FAILURES: readonly AuthFailure[] = [
   "malformed",
   "unsupported-algorithm",
@@ -46,6 +47,7 @@ const AUTH_FAILURES: readonly AuthFailure[] = [
   "invalid-claims",
   "expired",
   "wrong-room",
+  "access-ended",
   "timeout",
 ];
 
@@ -149,6 +151,8 @@ export interface SyncMetricsSources {
   oldestUnsavedMs: () => number;
   unsavedBytes: () => number;
   draining: () => boolean;
+  /** Since the last check for ended access that worked. */
+  grantCheckAgeMs: () => number;
 }
 
 const PREFIX = "lockstep_sync_";
@@ -175,6 +179,7 @@ export class SyncMetrics implements ConnectionMetrics, PersistenceMetrics {
   private readonly loadFailures: Counter;
   private readonly compactionDuration: Histogram;
   private readonly writersLost: Counter;
+  private readonly grantsEnded: Counter;
 
   constructor(sources: SyncMetricsSources) {
     const r = this.registry;
@@ -255,6 +260,21 @@ export class SyncMetrics implements ConnectionMetrics, PersistenceMetrics {
       ),
     );
     for (const reason of LOST_REASONS) this.writersLost.init({ reason });
+    this.grantsEnded = r.register(
+      new Counter(
+        `${PREFIX}grants_ended_total`,
+        "Ended access this server learned of, by how. Any from a check mean that notices are being lost.",
+        ["source"],
+      ),
+    );
+    for (const source of END_SOURCES) this.grantsEnded.init({ source });
+    r.register(
+      new Gauge(
+        `${PREFIX}grant_check_age_seconds`,
+        "How long ago the last check for ended access worked. 0 while nobody is connected.",
+        () => sources.grantCheckAgeMs() / 1000,
+      ),
+    );
     r.register(
       new Gauge(`${PREFIX}draining`, "1 while the server is draining (#38).", () =>
         sources.draining() ? 1 : 0,
@@ -413,5 +433,9 @@ export class SyncMetrics implements ConnectionMetrics, PersistenceMetrics {
 
   writerLost(reason: LostReason): void {
     this.writersLost.inc({ reason });
+  }
+
+  ended(source: EndSource, count: number): void {
+    this.grantsEnded.inc({ source }, count);
   }
 }

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, count, eq, gt, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { type EndedAccess, endGrants, lockProject, type Transaction } from "./grants.ts";
 import {
   type LinkRole,
   projectBlocks,
@@ -12,8 +13,6 @@ import {
 
 // Everything that changes links or joins locks the project's row first, so
 // nobody can join by a link while it's being revoked.
-
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 export interface ShareLink {
   readonly id: string;
@@ -36,15 +35,6 @@ export interface Invitation {
 
 /** 128 random bits can't be guessed, so a fast hash is enough (RFC 0003). */
 const hash = (secret: string) => createHash("sha256").update(secret).digest("base64url");
-
-async function lockProject(tx: Transaction, projectId: string): Promise<boolean> {
-  const rows = await tx
-    .select({ id: projects.id })
-    .from(projects)
-    .where(eq(projects.id, projectId))
-    .for("update");
-  return rows.length > 0;
-}
 
 /** Creates a link. This is the only time its secret exists outside the person's hands. */
 export function createLink(
@@ -105,11 +95,11 @@ export function listLinks(db: Database, projectId: string): Promise<ShareLink[]>
     .orderBy(asc(shareLinks.createdAt), asc(shareLinks.id));
 }
 
-/** Deletes a link and the access it gave. Returns how many people that removed; undefined if there's no such link. */
+/** Deletes a link and the access it gave. Returns the access that ended; undefined if there's no such link. */
 export function revokeLink(
   db: Database,
   { projectId, linkId }: { projectId: string; linkId: string },
-): Promise<number | undefined> {
+): Promise<EndedAccess | undefined> {
   return db.transaction(async (tx) => {
     await lockProject(tx, projectId);
     const removed = await tx
@@ -120,7 +110,13 @@ export function revokeLink(
       .delete(shareLinks)
       .where(and(eq(shareLinks.projectId, projectId), eq(shareLinks.id, linkId)))
       .returning({ id: shareLinks.id });
-    return links.length > 0 ? removed.length : undefined;
+    // Nobody can have joined by a link of another project, so nothing was removed either.
+    if (links.length === 0) return undefined;
+    return endGrants(
+      tx,
+      "removed",
+      removed.map((member) => member.grantId),
+    );
   });
 }
 
@@ -162,10 +158,14 @@ async function readLink(
     );
   if (link === undefined) return undefined;
   const [current] = await db
-    .select({ role: projectMembers.role, linkId: projectMembers.linkId })
+    .select({
+      grantId: projectMembers.grantId,
+      role: projectMembers.role,
+      linkId: projectMembers.linkId,
+    })
     .from(projectMembers)
     .where(and(eq(projectMembers.projectId, link.projectId), eq(projectMembers.userId, userId)));
-  return { ...link, effect: effectOn(current, link.role) };
+  return { ...link, grantId: current?.grantId, effect: effectOn(current, link.role) };
 }
 
 /** What following a link would do, without doing it. */
@@ -177,11 +177,11 @@ export async function findInvitation(
   return link && { name: link.name, role: link.role, effect: link.effect };
 }
 
-/** Follows a link. Returns the project's ID, or undefined if the link doesn't work for this person. */
+/** Follows a link. Undefined if it doesn't work for this person. `ended` is the access it replaced. */
 export function joinByLink(
   db: Database,
   who: { secret: string; userId: string },
-): Promise<string | undefined> {
+): Promise<{ projectId: string; ended: EndedAccess } | undefined> {
   return db.transaction(async (tx) => {
     const found = await readLink(tx, who);
     if (found === undefined) return undefined;
@@ -199,6 +199,7 @@ export function joinByLink(
         .set({ grantId: randomUUID(), role, linkId })
         .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, userId)));
     }
-    return projectId;
+    const replaced = link.effect === "raise" && link.grantId ? [link.grantId] : [];
+    return { projectId, ended: await endGrants(tx, "changed", replaced) };
   });
 }

@@ -1,4 +1,5 @@
 import { createDatabase, type Database } from "@lockstep/db/client";
+import type { EndedAccess } from "@lockstep/db/grants";
 import { createRateLimiter, type RateLimiter } from "@lockstep/db/rate-limit";
 import { type Auth, createAuth } from "./auth.ts";
 import { type AuthConfig, authConfigFromEnv } from "./auth-config.ts";
@@ -13,6 +14,8 @@ export interface Server {
   readonly limit: RateLimiter;
   /** Undefined when there's no sync server, so documents can't be shared. */
   readonly rooms: TokenIssuer | undefined;
+  /** Call it after every change that ended access. See `TokenIssuer`; true when there's no sync server. */
+  tellEnded(ended: EndedAccess): Promise<boolean>;
   close(): Promise<void>;
 }
 
@@ -21,7 +24,15 @@ export function createServer(config: AuthConfig, rooms?: TokenIssuer): Server {
     logEvent("warn", "an idle database connection failed", error),
   );
   const limit = createRateLimiter(db, config.secret);
-  return { origin: config.origin, db, auth: createAuth(config, db, limit), limit, rooms, close };
+  return {
+    origin: config.origin,
+    db,
+    auth: createAuth(config, db, limit),
+    limit,
+    rooms,
+    tellEnded: async (ended) => rooms === undefined || rooms.tellEnded(ended),
+    close,
+  };
 }
 
 let current: { server: Server | undefined } | undefined;

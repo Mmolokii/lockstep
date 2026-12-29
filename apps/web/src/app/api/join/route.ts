@@ -9,9 +9,10 @@ export const runtime = "nodejs";
 export const POST = change(
   { limit: { name: "join", window: 60, max: 10 }, body: joinInput },
   async ({ server, user, body }) => {
-    const projectId = await joinByLink(server.db, { secret: body.secret, userId: user.id });
-    return projectId === undefined
-      ? Response.json({ error: "not found" }, { status: 404 })
-      : Response.json({ projectId });
+    const joined = await joinByLink(server.db, { secret: body.secret, userId: user.id });
+    if (joined === undefined) return Response.json({ error: "not found" }, { status: 404 });
+    // A viewer who became an editor can write in the documents they have open.
+    await server.tellEnded(joined.ended);
+    return Response.json({ projectId: joined.projectId });
   },
 );

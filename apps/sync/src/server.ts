@@ -5,9 +5,11 @@ import type { DocumentStore } from "@lockstep/db/store";
 import { CloseCode } from "@lockstep/protocol";
 import { type WebSocket, WebSocketServer } from "ws";
 import { Connection } from "./connection.ts";
+import { EndedGrants } from "./ended-grants.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import { SyncMetrics } from "./metrics.ts";
 import { CONTENT_TYPE } from "./metrics-registry.ts";
+import { NOTICE_PATH, receiveNotice } from "./notices.ts";
 import { RoomRegistry } from "./room.ts";
 import type { TokenVerifier } from "./tokens.ts";
 
@@ -39,6 +41,8 @@ export interface SyncServerOptions {
   loadTimeoutMs?: number;
   /** How long a socket may stay open before its client needs a new token (#75). */
   maxSessionMs?: number;
+  /** How often to read what access has ended, in case a notice was lost (#77). Needs `store`. */
+  grantCheckMs?: number;
   /** How long a slow consumer gets to take its close frame before the socket is destroyed. */
   slowConsumerGraceMs?: number;
   /**
@@ -112,6 +116,7 @@ export const DEFAULTS = {
   roomIdleMs: 10 * 60_000,
   loadTimeoutMs: 5_000,
   maxSessionMs: 60 * 60_000,
+  grantCheckMs: 60_000,
   heartbeatMs: 30_000,
   drainBudgetMs: 4_000,
 } as const;
@@ -156,6 +161,14 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     oldestUnsavedMs: () => rooms.oldestUnsavedMs(),
     unsavedBytes: () => rooms.unsavedBytes(),
     draining: () => drainPromise !== undefined,
+    grantCheckAgeMs: () => ended.checkAgeMs(),
+  });
+  const { store } = options;
+  const ended = new EndedGrants({
+    read: store && ((since) => store.endedGrants(since)),
+    checkMs: options.grantCheckMs ?? DEFAULTS.grantCheckMs,
+    log,
+    onEnded: (source, count) => metrics.ended(source, count),
   });
   const rooms = new RoomRegistry(
     maxDocBytes,
@@ -178,6 +191,10 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   // instance out at once. /metrics has its own listener (#41).
   const http = createServer((req, res) => {
     const path = (req.url ?? "").split("?", 1)[0];
+    if (path === NOTICE_PATH) {
+      void receiveNotice(req, res, { verifier: options.verifier, ended, log });
+      return;
+    }
     if (path !== "/healthz" && path !== "/readyz") {
       res.writeHead(404).end();
       return;
@@ -244,6 +261,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
       metrics,
       rooms,
       verifier: options.verifier,
+      ended,
       authTimeoutMs,
       maxMessageBytes,
       ratePerSecond,
@@ -291,6 +309,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
   const port = await listen(http, options.port, options.host ?? "127.0.0.1").catch(
     (error: unknown) => {
       clearInterval(heartbeat);
+      ended.stop();
       metrics.stop();
       throw error;
     },
@@ -323,6 +342,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
           options.metricsHost ?? "127.0.0.1",
         ).catch((error: unknown) => {
           clearInterval(heartbeat);
+          ended.stop();
           metrics.stop();
           http.close();
           throw error;
@@ -390,6 +410,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
 
     const unsavedRooms = rooms.unsavedCount;
     rooms.stop();
+    ended.stop();
     wss.close();
     // The listener stayed open so health checks could see "draining"; close it now.
     http.close();
@@ -417,6 +438,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
         clearInterval(heartbeat);
         for (const client of wss.clients) client.terminate();
         rooms.stop();
+        ended.stop();
         wss.close();
         stopMetrics();
         http.close(() => resolve());

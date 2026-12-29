@@ -1,4 +1,4 @@
-import { DOCUMENT_KINDS, LINK_ROLES } from "@lockstep/db/schema";
+import { DOCUMENT_KINDS, LINK_ROLES, ROLES } from "@lockstep/db/schema";
 import { z } from "zod";
 import { LINK_SECRET } from "./link-secret.ts";
 
@@ -29,5 +29,10 @@ export const linkInput = z.strictObject({
   /** Null for a link that doesn't expire. */
   expiresInDays: z.int().min(1).max(365).nullable(),
 });
+
+export const roleInput = z.strictObject({ role: z.enum(ROLES) });
+
+/** For changes where the path says it all. */
+export const emptyInput = z.strictObject({});
 
 export const joinInput = z.strictObject({ secret: z.string().regex(LINK_SECRET) });
