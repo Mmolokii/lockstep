@@ -10,9 +10,6 @@ import {
   type Role,
   rateLimits,
 } from "@lockstep/db/schema";
-import { createPostgresStore, type PostgresStore } from "@lockstep/db/store";
-import { asRole } from "@lockstep/db/testing";
-import { createTokenVerifier, type SyncServer, startSyncServer } from "@lockstep/sync";
 import { connectClient } from "@lockstep/sync/testing";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as PREVIEW } from "../app/api/join/preview/route.ts";
@@ -105,7 +102,7 @@ describe("share links", () => {
 
   it("answer the same for a wrong, revoked and blocked one, and for a revoked project", async () => {
     const [revoked, blocked] = [await link(), await link()];
-    expect(await (await revoke(ana, revoked.id)).json()).toEqual({ removed: 0 });
+    expect(await (await revoke(ana, revoked.id)).json()).toEqual({ removed: 0, closed: true });
     await server.db.insert(projectBlocks).values({ projectId: project, userId: ben.id });
     const answers = new Set<string>();
     for (const secret of [WRONG, revoked.secret, blocked.secret]) {
@@ -191,25 +188,28 @@ describe("share links", () => {
 });
 
 describe("in a document", () => {
-  let sync: SyncServer;
-  let store: PostgresStore;
-  beforeAll(async () => {
-    store = createPostgresStore({ connectionString: asRole(app.databaseUrl, "lockstep_sync") });
-    const verifier = createTokenVerifier(app.publicKeys);
-    sync = await startSyncServer({ port: 0, verifier, store, flushIntervalMs: 10 });
-  });
-  afterAll(async () => {
-    await sync.close();
-    await store.close();
-  });
   const token = (person: Person, docId: string) =>
     TOKEN(request("POST", person.cookie, "{}"), { params: Promise.resolve({ docId }) });
   async function open(person: Person, docId: string) {
     const response = await token(person, docId);
     expect(response.status).toBe(200);
     const body = (await response.json()) as { token: string };
-    return connectClient({ port: sync.port, docId, token: body.token });
+    return connectClient({ port: app.sync.port, docId, token: body.token });
   }
+
+  it("an editor link lets a viewer write in what they have open", async () => {
+    const docId = randomUUID();
+    await DOCUMENT(request("PUT", ana.cookie, '{"kind":"file"}'), {
+      params: Promise.resolve({ projectId: project, docId }),
+    });
+    const [viewer, editor] = [await link("viewer"), await link("editor")];
+    await join(ben, viewer.secret);
+    const reading = await open(ben, docId);
+    await reading.handshake;
+    await join(ben, editor.secret);
+    // The client fetches a new token when it's closed with this.
+    expect(await reading.closed).toEqual({ code: 4401, reason: "access changed" });
+  });
 
   it("a viewer link only reads, an editor link writes, and revoking stops both", async () => {
     const docId = randomUUID();
@@ -234,13 +234,13 @@ describe("in a document", () => {
     await writing.waitUntilSynced();
     await expect.poll(() => text(owner).toString()).toBe("allowed");
 
-    expect(await (await revoke(ana, editor.id)).json()).toEqual({ removed: 1 });
+    expect(await (await revoke(ana, editor.id)).json()).toEqual({ removed: 1, closed: true });
+    expect(await writing.closed).toEqual({ code: 4403, reason: "access removed" });
     expect((await token(ben, docId)).status).toBe(404);
     expect((await join(ben, editor.secret)).status).toBe(404);
     // Their access had moved to the editor link, but the viewer link still lets them back in.
     expect((await join(ben, viewer.secret)).status).toBe(200);
     expect(await roleOf(ben)).toBe("viewer");
-    writing.close();
     owner.close();
   });
 });

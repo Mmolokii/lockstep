@@ -195,11 +195,14 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `listening` | info | `port` |
 | `connection.open` | info | — |
 | `connection.authenticated` | info | `userId`, `tokenId` (the token's `jti`), `role`, `grantId`, `traceId` if the client sent one |
-| `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-type`, `wrong-room`, … |
-| `connection.close` | info, or warn when the server closed it for anything but a drain or the hourly check ("session too old") | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
+| `connection.auth_failed` | warn | `reason`: `malformed`, `expired`, `bad-signature`, `unknown-key`, `wrong-type`, `wrong-room`, `access-ended`, … |
+| `connection.close` | info, or warn when the server closed it for anything but a drain, the hourly check ("session too old") or access that ended ("access removed", "access changed", "project deleted") | `initiator` (`server` or `client`), `code`, `reason` (server closes only), `durationMs`, `framesIn`, `bytesIn`, `framesOut`, `bytesOut` |
 | `connection.rejected` | info | `code` (4404: not a room path) |
 | `connection.error` | warn | `error`: the `ws` error code, such as `WS_ERR_UNSUPPORTED_MESSAGE_LENGTH` |
 | `upgrade.refused` | debug | `reason`: `draining` |
+| `grants.ended` | info | `source` (`notice`, `check` or `startup`), `reason` (`removed`, `changed` or `deleted`), `count` |
+| `grants.check_failed` | warn | `error`: a Postgres or network error code. Logged once per outage, then `grants.check_recovered` |
+| `notice.refused` | warn | `reason`, as for a token. Someone is sending junk, or `web` has a key this server doesn't know |
 | `room.loaded` | info | `docId`, `lastSeq`, `rows`, `bytes`, `durationMs` |
 | `room.load_failed` | warn | `docId`, `error`: a Postgres or network error code. The room's clients get 1013 and retry |
 | `room.evicted` | info | `docId`, `rooms` (how many are left). Nobody was in it for `SYNC_ROOM_IDLE_MS` (10 min) and everything was stored |
@@ -216,6 +219,16 @@ Every line about a socket carries `connId` (a UUID per socket) and `docId`, so `
 | `draining`, `drained` | info (`drained` is warn if a room wasn't saved) | see [Drain a sync instance](#drain-a-sync-instance--implemented-in-the-server-38-deploy-drill-in-m35-53) |
 
 **What's never logged** (AGENTS.md rule 1): document or message contents, presence states, tokens, the request path, and a client's own close reason. Each of those is text or bytes a client chose. The logger only accepts strings, numbers, booleans and null, replaces anything else with `[dropped …]`, and caps strings at 256 characters. `apps/sync/src/logging.test.ts` sends a marker through every client-controlled field and checks it never shows up in any encoding.
+
+## Access isn't ending at once · _implemented (#77)_
+
+When an owner removes someone, `web` tells the sync server, which closes that person's sockets ([ADR 0019](adr/0019-end-access-with-a-signed-notice-and-a-check.md)). If the page says "Documents they have open close within a minute", the sync server didn't answer in 2 s. The removal itself is done.
+
+1. Look for `the sync server missed that access ended` in `web`'s log. It carries the cause: `HTTP 401` means the sync server doesn't have `web`'s public key (see [Rotate room-token signing keys](#rotate-room-token-signing-keys--implemented-72)), and then no room token works either. A `TimeoutError` or `ECONNREFUSED` means it can't be reached at `SYNC_PUBLIC_URL`.
+2. Check that the fallback works: `lockstep_sync_grant_check_age_seconds` stays under about 60 while people are connected. If it keeps rising, the sync server can't read Postgres. `grants.check_failed` has the error code; `42P01` means the migrations haven't run.
+3. To end access right now, restart the sync server. It opens no document until it has read what ended.
+
+**No document opens after an update, and every client says "Reconnecting":** the database is missing `ended_grants`. Run the migrations.
 
 ## A document is damaged · _implemented (#61)_
 
@@ -265,12 +278,14 @@ The sync server serves Prometheus `/metrics` on **its own listener**: `SYNC_METR
 | `lockstep_sync_load_failures_total` | counter | `reason` | Failed attempts to open a document. `missing` or `unreadable`: see [A document is damaged](#a-document-is-damaged--implemented-61). `unavailable`: Postgres didn't answer. Everyone waiting for the same load counts once here, and once each in `rejects_total{reason="room-unavailable"}`. `unknown`: there's no such document, usually because it was deleted. Clients get 4404 and stop |
 | `lockstep_sync_compaction_duration_seconds` | histogram | — | Time to replace a document's updates with a snapshot, successful compactions only |
 | `lockstep_sync_writers_lost_total` | counter | `reason` | Rooms closed because this server may no longer save them. `superseded`: another server opened the document, expected only during a deploy while there's one server. `deleted`: the document was deleted while open |
+| `lockstep_sync_grants_ended_total` | counter | `source` | Ended access this server learned of. `notice`: told by `web`. `check`: found in Postgres, so a notice was lost. `startup`: ended before this server started. Any `check`: see [Access isn't ending at once](#access-isnt-ending-at-once--implemented-77) |
+| `lockstep_sync_grant_check_age_seconds` | gauge | — | How long ago the last check for ended access worked. 0 while nobody is connected. Up to 60 is normal; M7 alerts at 5 minutes |
 | `lockstep_sync_draining` | gauge | — | 1 while draining |
 | `lockstep_sync_messages_received_total`, `lockstep_sync_received_bytes_total` | counter | `type` | Frames and bytes in, by message type. `unparsed`: rejected before decoding (too large, rate-limited, text, malformed) |
 | `lockstep_sync_messages_sent_total`, `lockstep_sync_sent_bytes_total` | counter | `type` | Frames and bytes out, including broadcasts |
 | `lockstep_sync_rejects_total` | counter | `reason` | `malformed`, `unauthenticated`, `forbidden`, `room-not-found`, `too-large`, `unsupported-version`, `rate-limited`, `slow-consumer`, `room-unavailable` (the document couldn't be loaded), `awareness-rejected` (socket kept), `draining` (upgrade refused) |
-| `lockstep_sync_auth_failures_total` | counter | `reason` | The token check's reason, `wrong-room` or `timeout` |
-| `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. The hourly check closes with 4401 too, and isn't in `rejects_total`: watch `unauthenticated` there for bad tokens. A client's own code outside Lockstep's and the standard ones is `other` |
+| `lockstep_sync_auth_failures_total` | counter | `reason` | The token check's reason, `wrong-room`, `access-ended` (a token from before the person was removed or got another role) or `timeout` |
+| `lockstep_sync_closes_total` | counter | `initiator`, `code` | Every close. The hourly check and ended access close with 4401, 4403 or 4404 too, and aren't in `rejects_total`: watch `unauthenticated` and `forbidden` there for bad clients. A client's own code outside Lockstep's and the standard ones is `other` |
 | `lockstep_sync_event_loop_lag_{p50,p99,max}_seconds` | gauge | — | Event-loop delay since the **last scrape** (reset on each scrape, so run one scraper) |
 | `process_resident_memory_bytes`, `nodejs_heap_used_bytes`, `process_start_time_seconds` | gauge | — | Process health |
 

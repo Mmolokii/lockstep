@@ -1,7 +1,13 @@
 import { createHmac, generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
-import { createTokenVerifier, parsePublicKeys, signRoomToken } from "./tokens.ts";
+import {
+  createTokenVerifier,
+  type EndedNotice,
+  parsePublicKeys,
+  signNotice,
+  signRoomToken,
+} from "./tokens.ts";
 
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
 const keys = generateKeyPair("k1");
@@ -128,6 +134,37 @@ describe("room tokens", () => {
     const real = createTokenVerifier(new Map([[keys.kid, keys.publicKey]]));
     expect(real.verify(tokenFor(keys, DOC)).ok).toBe(true);
     expect(real.verify(tokenFor(keys, DOC, "viewer", { exp: 1 })).ok).toBe(false);
+  });
+});
+
+describe("an ended-access notice", () => {
+  const notice = { grants: ["g1", "g2"], reason: "removed", exp: NOW + 60 } as const;
+  const sealed = (payload: object) => signNotice(payload as EndedNotice, keys.privateKey, "k1");
+
+  it("is accepted with its grants and reason", () => {
+    expect(verifier.verifyNotice(sealed(notice))).toEqual({ ok: true, notice });
+  });
+
+  it("can't be used as a room token, nor a room token as one", () => {
+    const wrong = { ok: false, reason: "wrong-type" };
+    expect(verifier.verify(sealed({ ...claims, ...notice }))).toEqual(wrong);
+    const token = signRoomToken({ ...claims, ...notice }, keys.privateKey, "k1");
+    expect(verifier.verifyNotice(token)).toEqual(wrong);
+  });
+
+  it("is refused when old or incomplete", () => {
+    expect(verifier.verifyNotice(sealed({ ...notice, exp: NOW - 29 })).ok).toBe(true);
+    for (const [change, reason] of [
+      [{ exp: NOW - 30 }, "expired"],
+      [{ exp: undefined }, "invalid-claims"],
+      [{ grants: "g1" }, "invalid-claims"],
+      [{ grants: ["g1", 2] }, "invalid-claims"],
+      [{ reason: "constructor" }, "invalid-claims"],
+      [{ reason: undefined }, "invalid-claims"],
+    ] as const) {
+      const result = verifier.verifyNotice(sealed({ ...notice, ...change }));
+      expect([change, result]).toEqual([change, { ok: false, reason }]);
+    }
   });
 });
 

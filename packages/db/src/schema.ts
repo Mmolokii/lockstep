@@ -251,3 +251,25 @@ export const projectMembers = pgTable(
     check("project_members_link_role", sql`${t.linkId} IS NULL OR ${t.role} <> 'owner'`),
   ],
 );
+
+/** Why someone's access ended: they left or were removed, got another role, or the project is gone. */
+export const END_REASONS = ["removed", "changed", "deleted"] as const;
+export type EndReason = (typeof END_REASONS)[number];
+
+/**
+ * Access that has ended, for the sync server to read (RFC 0003). It outlives
+ * the project, so nothing here refers to one. Rows are deleted after a day.
+ */
+export const endedGrants = pgTable(
+  "ended_grants",
+  {
+    grantId: uuid("grant_id").primaryKey(),
+    reason: text({ enum: END_REASONS }).notNull(),
+    /** Not `now()`, which is when the transaction began: it may have waited for a lock since. */
+    endedAt: time("ended_at").notNull().default(sql`clock_timestamp()`),
+  },
+  (t) => [
+    index("ended_grants_ended_at_idx").on(t.endedAt),
+    check("ended_grants_reason", sql`${t.reason} IN ('removed', 'changed', 'deleted')`),
+  ],
+);

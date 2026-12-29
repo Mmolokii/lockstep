@@ -6,6 +6,7 @@ import { createLink, findInvitation, joinByLink, listLinks, revokeLink } from ".
 import { migrateDatabase } from "./migrate.ts";
 import { createProject, listMembers } from "./projects.ts";
 import {
+  endedGrants,
   type LinkRole,
   projectBlocks,
   projectMembers,
@@ -61,12 +62,12 @@ async function link(role: LinkRole, expiresInDays: number | null = null, max = 9
   if (typeof made === "string") throw new Error(made);
   return made;
 }
-const join = (userId: string, { secret }: { secret: string }) =>
-  joinByLink(client.db, { secret, userId });
+const join = async (userId: string, { secret }: { secret: string }) =>
+  (await joinByLink(client.db, { secret, userId }))?.projectId;
 const invitation = (userId: string, { secret }: { secret: string }) =>
   findInvitation(client.db, { secret, userId });
-const revoke = (linkId: string, projectId = project) =>
-  revokeLink(client.db, { projectId, linkId });
+const revoke = async (linkId: string, projectId = project) =>
+  (await revokeLink(client.db, { projectId, linkId }))?.grantIds.length;
 async function membership(userId: string) {
   const [row] = await client.db
     .select()
@@ -83,6 +84,15 @@ const expire = (id: string) =>
     .update(shareLinks)
     .set({ expiresAt: sql`now() - interval '1 second'` })
     .where(eq(shareLinks.id, id));
+
+/** What the sync server would read about one grant. */
+const ended = async (grantId: string | undefined) =>
+  (
+    await client.db
+      .select({ reason: endedGrants.reason })
+      .from(endedGrants)
+      .where(eq(endedGrants.grantId, grantId as string))
+  ).map((row) => row.reason);
 
 describe("a link", () => {
   it("has 128 random bits, and only its hash is stored", async () => {
@@ -194,7 +204,11 @@ describe("joining by a link", () => {
     await join(ben, viewer);
     const before = await membership(ben);
     expect(await invitation(ben, editor)).toMatchObject({ effect: "raise" });
-    await join(ben, editor);
+    expect(await joinByLink(client.db, { secret: editor.secret, userId: ben })).toEqual({
+      projectId: project,
+      ended: { reason: "changed", grantIds: [before?.grantId] },
+    });
+    expect(await ended(before?.grantId)).toEqual(["changed"]);
     const after = await membership(ben);
     expect(after).toMatchObject({ role: "editor", linkId: editor.id });
     expect(after?.grantId).not.toBe(before?.grantId);
@@ -221,7 +235,13 @@ describe("revoking a link", () => {
     await join(ben, a);
     await join(cat, b);
     await setRole(dan, "editor");
-    expect(await revoke(a.id)).toBe(1);
+    const [bens, cats] = [await membership(ben), await membership(cat)];
+    expect(await revokeLink(client.db, { projectId: project, linkId: a.id })).toEqual({
+      reason: "removed",
+      grantIds: [bens?.grantId],
+    });
+    expect(await ended(bens?.grantId)).toEqual(["removed"]);
+    expect(await ended(cats?.grantId)).toEqual([]);
     expect((await listMembers(client.db, project)).map((m) => m.githubLogin)).toEqual([
       "ana",
       "cat",

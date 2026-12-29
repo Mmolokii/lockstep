@@ -31,6 +31,16 @@ export async function fetchRoomToken(
   return token;
 }
 
+/**
+ * Whether the editor should be read-only. Once there's no access, nothing more
+ * can be saved, so typing on would only lose more. `before` counts until the
+ * server has said what the role is.
+ */
+export function isReadOnly(state: SyncState, before: boolean): boolean {
+  if (state.error === "access-removed" || state.error === "room-not-found") return true;
+  return state.role === undefined ? before : state.role === "viewer";
+}
+
 const pending = (n: number) => `${n} pending ${n === 1 ? "change" : "changes"}`;
 
 /**

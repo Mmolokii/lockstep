@@ -23,7 +23,7 @@ interface Rules<T> {
 }
 
 /** The IDs in the path, as sent. */
-type Params = Readonly<{ projectId?: string; docId?: string; linkId?: string }>;
+type Params = Readonly<{ projectId?: string; docId?: string; linkId?: string; userId?: string }>;
 type Context = { params: Promise<Params> };
 
 /** Refused, with a status and a reason that's safe to show. */

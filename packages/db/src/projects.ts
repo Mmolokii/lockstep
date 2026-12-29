@@ -16,6 +16,8 @@ export interface Member {
   readonly name: string;
   readonly githubLogin: string;
   readonly role: Role;
+  /** The link their access came from, if an owner didn't decide it. */
+  readonly linkId: string | null;
 }
 
 /** Creates a project owned by this person. Undefined if they already own `maxOwned`. */
@@ -69,6 +71,7 @@ export function listMembers(db: Database, projectId: string): Promise<Member[]> 
       name: users.name,
       githubLogin: users.githubLogin,
       role: projectMembers.role,
+      linkId: projectMembers.linkId,
     })
     .from(projectMembers)
     .innerJoin(users, eq(users.id, projectMembers.userId))

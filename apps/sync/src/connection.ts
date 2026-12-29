@@ -11,6 +11,7 @@ import {
   sender,
 } from "@lockstep/protocol";
 import * as Y from "yjs";
+import { CLOSE_FOR, type EndedGrants } from "./ended-grants.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import {
   type ConnectionMetrics,
@@ -37,6 +38,8 @@ export interface ConnectionOptions {
   peer: Peer;
   rooms: RoomRegistry;
   verifier: TokenVerifier;
+  /** Access that has ended, which closes this socket if it's ours (#77). */
+  ended: EndedGrants;
   authTimeoutMs: number;
   maxMessageBytes: number;
   /** Slow-consumer threshold: past this many queued bytes, close with 1013 (#36). */
@@ -61,8 +64,12 @@ export interface ConnectionOptions {
 
 /** Closes that are routine: a deploy, or a clean goodbye. Anything else the server closes is a warning. */
 const ROUTINE_CLOSES: ReadonlySet<number> = new Set([CloseCode.Normal, CloseCode.ServiceRestart]);
-/** Routine too, although its code is one that otherwise means a bad token. */
 const SESSION_TOO_OLD = "session too old";
+/** Routine too, although their codes otherwise mean that a client did something wrong. */
+const ROUTINE_REASONS: ReadonlySet<string> = new Set([
+  SESSION_TOO_OLD,
+  ...Object.values(CLOSE_FOR).map(([, reason]) => reason),
+]);
 /** Sockets opened together, after a deploy say, don't all come back together an hour later. */
 const SESSION_JITTER = 0.1;
 
@@ -115,6 +122,8 @@ export class Connection {
   /** Set when the server decided to close, so the close line says why. */
   private serverClose: { code: number; reason: string } | undefined;
   private logged = false;
+  /** Stops watching for this connection's access to end. */
+  private unwatch: (() => void) | undefined;
   /** Traffic counters for the close line: sizes, never contents. */
   private framesIn = 0;
   private bytesIn = 0;
@@ -239,7 +248,7 @@ export class Connection {
       this.log.info("connection.close", { initiator: "client", code, ...fields });
       return;
     }
-    const routine = ROUTINE_CLOSES.has(server.code) || server.reason === SESSION_TOO_OLD;
+    const routine = ROUTINE_CLOSES.has(server.code) || ROUTINE_REASONS.has(server.reason);
     const level = routine ? "info" : "warn";
     this.log[level]("connection.close", {
       initiator: "server",
@@ -263,6 +272,14 @@ export class Connection {
       this.close(CloseCode.Forbidden, "token is for another room");
       return;
     }
+    const { ended } = this.options;
+    const reason = ended.reasonFor(verified.claims.grant);
+    if (reason !== undefined) {
+      this.log.warn("connection.auth_failed", { reason: "access-ended" });
+      this.metrics.authFailed("access-ended");
+      this.close(...CLOSE_FOR[reason]);
+      return;
+    }
     this.metrics.authenticated();
     // IDs only: the user, the token's own ID and the client's trace ID, never the token.
     this.log.info("connection.authenticated", {
@@ -273,9 +290,25 @@ export class Connection {
       traceId: traceId === "" ? undefined : traceId,
     });
     this.leave();
-    const room = this.options.rooms.open(this.options.docId);
+    // From now on, so access that ends while the document loads counts too.
+    this.unwatch = ended.watch(verified.claims.grant, (why) => {
+      const [code, text] = CLOSE_FOR[why];
+      // At once, without saving first: edits are only applied while there's access.
+      // What was applied is saved with the room as usual.
+      this.close(code, text, "none");
+    });
+    const room =
+      ended.ready === undefined
+        ? this.options.rooms.open(this.options.docId)
+        : ended.ready.then(() => this.openIfWanted());
     if (room instanceof Promise) this.waitFor(room, verified.claims.role);
     else this.enter(room, verified.claims.role);
+  }
+
+  /** Loading makes this server the document's writer, so not for someone who's gone. */
+  private openIfWanted(): Room | Promise<Room> {
+    if (this.state.kind === "closed") throw new Error("closed while waiting");
+    return this.options.rooms.open(this.options.docId);
   }
 
   /**
@@ -487,6 +520,8 @@ export class Connection {
   }
 
   private leave(): void {
+    this.unwatch?.();
+    this.unwatch = undefined;
     if (this.state.kind !== "closed") clearTimeout(this.state.timer);
     if (this.state.kind === "open") this.state.room.leave(this);
   }

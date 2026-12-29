@@ -4,6 +4,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Connection } from "./connection.ts";
+import { EndedGrants } from "./ended-grants.ts";
 import { silentLogger } from "./log.ts";
 import { type RoomMember, RoomRegistry } from "./room.ts";
 import { generateKeyPair, tokenFor } from "./testing/keys.ts";
@@ -54,6 +55,7 @@ function room() {
     maxBufferedBytes: 100_000,
     loadTimeoutMs: 5000,
     maxSessionMs: 60_000,
+    ended: new EndedGrants({ checkMs: 60_000, log: silentLogger }),
     ratePerSecond: 1000,
     rateBurst: 1000,
   });

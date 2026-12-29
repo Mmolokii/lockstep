@@ -1,10 +1,10 @@
 "use client";
 
 import type { ShareLink } from "@lockstep/db/links";
-import { useRouter } from "next/navigation";
 import { type FormEvent, useRef, useState } from "react";
 import { linkUrl } from "../../../lib/link-secret.ts";
-import { BUTTON, problem, send } from "../../api.ts";
+import { BUTTON, FIELD } from "../../api.ts";
+import { closing, useChange } from "../../use-change.ts";
 import { useReady } from "../../use-ready.ts";
 
 interface Props {
@@ -12,66 +12,37 @@ interface Props {
   links: ShareLink[];
 }
 
-const FIELD =
-  "rounded border border-neutral-300 bg-white px-2 py-1 dark:border-neutral-700 dark:bg-neutral-950";
 /** The same on the server and in every browser, whatever their language. */
 const day = (date: Date) => date.toISOString().slice(0, 10);
 const people = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
 
 export function ShareLinks({ projectId, links }: Props) {
-  const router = useRouter();
+  const { busy, message, setMessage, error, run } = useChange(projectId);
   const ready = useReady();
   const [created, setCreated] = useState<{ id: string; url: string }>();
   const [asking, setAsking] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string>();
-  const [error, setError] = useState<string>();
-
-  /** Sends one change, then shows the list as it is now. Undefined if it was refused. */
-  const run = async <T,>(method: "POST" | "DELETE", path: string, body: object) => {
-    setBusy(true);
-    setError(undefined);
-    setMessage(undefined);
-    try {
-      const response = await send(method, `projects/${projectId}/links${path}`, body);
-      if (response.ok) {
-        const answer = (await response.json()) as T;
-        router.refresh();
-        return answer;
-      }
-      setError(
-        problem(response.status, {
-          409: "This project has as many links as it can. Revoke one first.",
-        }),
-      );
-    } catch {
-      setError(problem());
-    } finally {
-      setBusy(false);
-    }
-    return undefined;
-  };
-
   const create = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const days = Number(form.get("expires"));
-    const link = await run<{ id: string; secret: string }>("POST", "", {
-      role: form.get("role"),
-      expiresInDays: days === 0 ? null : days,
-    });
+    const link = await run<{ id: string; secret: string }>(
+      "POST",
+      "links",
+      { role: form.get("role"), expiresInDays: days === 0 ? null : days },
+      { 409: "This project has as many links as it can. Revoke one first." },
+    );
     if (link) setCreated({ id: link.id, url: linkUrl(location.origin, link.secret) });
   };
 
   const revoke = async (id: string) => {
-    const answer = await run<{ removed: number }>("DELETE", `/${id}`, {});
+    const answer = await run<{ removed: number; closed: boolean }>("DELETE", `links/${id}`);
     if (answer === undefined) return;
     setAsking(undefined);
     if (created?.id === id) setCreated(undefined);
     setMessage(
       answer.removed === 0
         ? "Link revoked."
-        : `Link revoked, and ${people(answer.removed)} removed. A document they have open can stay open for up to an hour.`,
+        : `Link revoked, and ${people(answer.removed)} removed.${closing(answer.closed)}`,
     );
   };
 

@@ -38,6 +38,7 @@ if (process.env.CRASH_AT !== undefined) {
   const store: DocumentStore = {
     load: real.load,
     append: real.append,
+    endedGrants: real.endedGrants,
     saveSnapshot: (...args) => around("snapshot", at, () => real.saveSnapshot(...args)),
     deleteCovered: (...args) => around("delete", at, () => real.deleteCovered(...args)),
   };

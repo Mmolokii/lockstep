@@ -5,7 +5,7 @@ import type { SyncClient } from "@lockstep/sync-client";
 import { useEffect, useRef, useState } from "react";
 import { noteUnsaved, onSignedOut, roomCopyName } from "../../lib/local-copies.ts";
 import { openLocalDoc } from "../../lib/local-doc.ts";
-import { fetchRoomToken, statusLabel } from "../../lib/room.ts";
+import { fetchRoomToken, isReadOnly, statusLabel } from "../../lib/room.ts";
 import { ShareButton } from "./share-button.tsx";
 
 const DOC_NAME = "scratch";
@@ -84,9 +84,8 @@ export function ScratchEditor({ room, canShare }: Props) {
         let unsaved = true;
         client.subscribe((state) => {
           setStatus(statusLabel(state));
-          const viewer = state.role === undefined ? readOnly : state.role === "viewer";
-          if (viewer !== readOnly) editor.current?.setReadOnly(viewer);
-          readOnly = viewer;
+          readOnly = isReadOnly(state, readOnly);
+          editor.current?.setReadOnly(readOnly);
           confirmed ||= state.status === "synced";
           const now = !confirmed || state.pending > 0;
           if (now !== unsaved) noteUnsaved(room.docId, now);

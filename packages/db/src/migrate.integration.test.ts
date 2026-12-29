@@ -58,6 +58,7 @@ describe("migrateDatabase", () => {
       "doc_snapshots",
       "doc_updates",
       "documents",
+      "ended_grants",
       "project_blocks",
       "project_members",
       "projects",

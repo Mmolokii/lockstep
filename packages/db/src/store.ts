@@ -2,6 +2,9 @@
 // Drizzle, so the sync server's bundle carries only the Postgres driver.
 import { createHash } from "node:crypto";
 import pg from "pg";
+import type { EndReason } from "./schema.ts";
+
+export type { EndReason } from "./schema.ts";
 
 export type AppendResult =
   | { readonly kind: "stored"; readonly seq: number }
@@ -54,6 +57,18 @@ export interface DocumentStore {
     uptoSeq: number,
     state: Uint8Array,
   ): Promise<DeleteResult>;
+  /**
+   * Access that ended lately (RFC 0003): since a minute before `since`, which is
+   * an earlier answer's `asOf`, or in the last 10 minutes. The minute is for a
+   * change that was being committed during the earlier read.
+   */
+  endedGrants(since?: Date): Promise<RecentlyEnded>;
+}
+
+export interface RecentlyEnded {
+  /** The database's clock, so the sync server's own doesn't matter. */
+  readonly asOf: Date;
+  readonly grants: readonly { readonly grantId: string; readonly reason: EndReason }[];
 }
 
 export interface PostgresStore extends DocumentStore {
@@ -126,6 +141,12 @@ const REMOVE_BAD_SNAPSHOT = `
     AND s.upto_seq = $3 AND sha256(s.state) <> $4
   RETURNING 1`;
 
+// The join returns the time even when nothing has ended.
+const ENDED_GRANTS = `
+  SELECT now() AS as_of, g.grant_id, g.reason
+  FROM (SELECT 1) AS always LEFT JOIN ended_grants g
+    ON g.ended_at > COALESCE($1::timestamptz - interval '1 minute', now() - interval '10 minutes')`;
+
 /** A view of the same memory: `pg` only takes a Buffer as raw bytes. */
 const asBuffer = (bytes: Uint8Array) =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -183,6 +204,21 @@ export function createPostgresStore(options: PostgresStoreOptions): PostgresStor
       if (rows[0]?.verified) return { kind: "deleted", updates: Number(rows[0].updates) };
       const bad = await pool.query(REMOVE_BAD_SNAPSHOT, params);
       return { kind: bad.rows.length > 0 ? "mismatch" : "refused" };
+    },
+    async endedGrants(since) {
+      const { rows } = await pool.query<{
+        as_of: Date;
+        grant_id: string | null;
+        reason: EndReason;
+      }>(ENDED_GRANTS, [since ?? null]);
+      const [first] = rows;
+      if (first === undefined) throw new Error("reading ended grants returned no row");
+      return {
+        asOf: first.as_of,
+        grants: rows.flatMap(({ grant_id: grantId, reason }) =>
+          grantId === null ? [] : [{ grantId, reason }],
+        ),
+      };
     },
     close: () => pool.end(),
   };

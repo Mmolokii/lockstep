@@ -11,6 +11,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Connection, type ConnectionOptions, type Peer } from "./connection.ts";
+import { EndedGrants } from "./ended-grants.ts";
 import { type Logger, silentLogger } from "./log.ts";
 import { noopConnectionMetrics } from "./metrics.ts";
 import { RoomRegistry } from "./room.ts";
@@ -46,7 +47,9 @@ class FakePeer implements Peer {
 }
 
 let rooms: RoomRegistry;
+let ended: EndedGrants;
 beforeEach(() => {
+  ended = new EndedGrants({ checkMs: HOUR, log: silentLogger });
   rooms = new RoomRegistry(1000);
 });
 afterEach(() => {
@@ -60,6 +63,7 @@ function connect(docId = DOC, limits: Partial<ConnectionOptions> = {}) {
     peer,
     rooms,
     verifier,
+    ended,
     authTimeoutMs: 5000,
     maxMessageBytes: 4096,
     maxBufferedBytes: 10_000,
@@ -1177,5 +1181,65 @@ describe("the hourly check (#75)", () => {
       expect(c.peer.closedWith).toEqual(TOO_OLD);
       expect(rooms.get(DOC).unsaved).toBe(true);
     });
+  });
+});
+
+describe("while access is checked", () => {
+  const MINUTE = 60_000;
+
+  it("stops being watched when it closes, so the database isn't read for nobody", async () => {
+    vi.useFakeTimers();
+    const store = new HeldStore();
+    const checks = new EndedGrants({
+      read: () => store.endedGrants(),
+      checkMs: MINUTE,
+      log: silentLogger,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const { connection, receive } = connect(DOC, { ended: checks });
+    receive(auth(tokenFor(keys, DOC)));
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(store.checks).toHaveLength(3);
+    connection.dispose(1000);
+    await vi.advanceTimersByTimeAsync(10 * MINUTE);
+    expect(store.checks).toHaveLength(3);
+    checks.stop();
+  });
+
+  it("doesn't load the document for someone who left before the first check", async () => {
+    const store = new HeldStore();
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const checks = new EndedGrants({
+      read: () => answered.then(() => store.endedGrants()),
+      checkMs: MINUTE,
+      log: silentLogger,
+    });
+    const persistence = {
+      store,
+      flushIntervalMs: 10,
+      flushMaxBytes: 1000,
+      maxUnsavedBytes: 1000,
+      compactRows: 1000,
+      compactBytes: 1000,
+      roomIdleMs: MINUTE,
+    };
+    const saved = new RoomRegistry(1000, persistence);
+    const [gone, stays] = [
+      connect(DOC, { ended: checks, rooms: saved }),
+      connect(OTHER_DOC, { ended: checks, rooms: saved }),
+    ];
+    gone.receive(auth(tokenFor(keys, DOC)));
+    stays.receive(auth(tokenFor(keys, OTHER_DOC)));
+    gone.connection.dispose(1000);
+    answer();
+    await vi.waitFor(() => expect(stays.connection.isOpen).toBe(true));
+    // Loading takes the document over from whichever server has it: once, for the one who stayed.
+    expect(store.epoch).toBe(1);
+    stays.connection.dispose(1000);
+    saved.stop();
+    checks.stop();
   });
 });

@@ -1,5 +1,6 @@
 import { listFiles } from "@lockstep/db/documents";
 import { listLinks } from "@lockstep/db/links";
+import { listRemoved } from "@lockstep/db/members";
 import { findProject, listMembers } from "@lockstep/db/projects";
 import type { Metadata } from "next";
 import { headers } from "next/headers";
@@ -9,6 +10,7 @@ import { can } from "../../../lib/roles.ts";
 import { getServer } from "../../../lib/server.ts";
 import { isUuid } from "../../../lib/uuid.ts";
 import { ProjectNameForm } from "../../project-name-form.tsx";
+import { Members } from "./members.tsx";
 import { ShareLinks } from "./share-links.tsx";
 
 export const metadata: Metadata = { title: "Project · Lockstep" };
@@ -24,17 +26,19 @@ export default async function ProjectPage({ params }: Props) {
   // The same for every ID, so it doesn't say which ones exist.
   if (server === undefined || user === undefined) redirect("/");
   if (!isUuid(projectId)) notFound();
-  const { project, members, files, links } = await withoutValues("reading a project", async () => {
+  const { project, ...rest } = await withoutValues("reading a project", async () => {
     const project = await findProject(server.db, { projectId, userId: user.id });
-    if (project === undefined) return { project, members: [], files: [], links: [] };
-    const [members, files, links] = await Promise.all([
+    if (project === undefined) return { project, members: [], files: [], links: [], removed: [] };
+    const [members, files, links, removed] = await Promise.all([
       listMembers(server.db, projectId),
       listFiles(server.db, projectId),
       can(project.role, "links.manage") ? listLinks(server.db, projectId) : [],
+      can(project.role, "members.manage") ? listRemoved(server.db, projectId) : [],
     ]);
-    return { project, members, files, links };
+    return { project, members, files, links, removed };
   });
   if (project === undefined) notFound();
+  const { members, files, links, removed } = rest;
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-6 py-16">
       <a href="/" className="underline">
@@ -61,18 +65,12 @@ export default async function ProjectPage({ params }: Props) {
           </ul>
         </section>
       )}
-      <section aria-labelledby="members" className="flex flex-col gap-2">
-        <h2 id="members" className="text-xl font-semibold">
-          Members
-        </h2>
-        <ul className="flex flex-col gap-1">
-          {members.map((member) => (
-            <li key={member.userId}>
-              {member.name} ({member.githubLogin}), {member.role}
-            </li>
-          ))}
-        </ul>
-      </section>
+      <Members
+        projectId={project.id}
+        me={user.id}
+        members={members}
+        manage={can(project.role, "members.manage") ? { links, removed } : undefined}
+      />
       {can(project.role, "links.manage") && <ShareLinks projectId={project.id} links={links} />}
     </main>
   );

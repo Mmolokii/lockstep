@@ -1,6 +1,6 @@
 import type { SyncState } from "@lockstep/sync-client";
 import { describe, expect, it, vi } from "vitest";
-import { fetchRoomToken, statusLabel } from "./room.ts";
+import { fetchRoomToken, isReadOnly, statusLabel } from "./room.ts";
 
 const DOC = "0b4f4a8e-6f63-4d0c-9a2e-1f2d3c4b5a69";
 
@@ -51,6 +51,20 @@ describe("statusLabel", () => {
     artificialLatencyMs: 0,
   };
   const label = (s: Partial<SyncState>) => statusLabel({ ...base, ...s });
+
+  it("makes the editor read-only for a viewer, and once access has ended", () => {
+    const readOnly = (s: Partial<SyncState>, before = false) =>
+      isReadOnly({ ...base, ...s }, before);
+    expect(readOnly({ role: "editor" }, true)).toBe(false);
+    expect(readOnly({ role: "viewer" })).toBe(true);
+    // Not known yet: as it was.
+    expect([false, true].map((b) => readOnly({ role: undefined }, b))).toEqual([false, true]);
+    for (const error of ["access-removed", "room-not-found"] as const) {
+      expect(readOnly({ role: "editor", status: "error", error })).toBe(true);
+    }
+    // They can sign in again, and nothing they typed is lost.
+    expect(readOnly({ role: "editor", status: "error", error: "signed-out" })).toBe(false);
+  });
 
   it("says Synced only for the synced status", () => {
     expect(label({})).toBe("Synced");

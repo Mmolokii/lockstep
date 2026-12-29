@@ -43,6 +43,13 @@
       "when": 1798473903213,
       "tag": "0005_share-links",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798522040376,
+      "tag": "0006_ended-grants",
+      "breakpoints": true
     }
   ]
 }

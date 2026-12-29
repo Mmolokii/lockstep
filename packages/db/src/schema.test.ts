@@ -11,6 +11,7 @@ import {
   docSnapshots,
   docUpdates,
   documents,
+  endedGrants,
   projectBlocks,
   projectMembers,
   projects,
@@ -95,6 +96,10 @@ it("ends the access a link gave when the link is deleted", () => {
   expect(toLink.map((key) => key.onDelete)).toEqual(["cascade"]);
 });
 
+it("keeps ended access after the project and the person are gone", () => {
+  expect(getTableConfig(endedGrants).foreignKeys).toEqual([]);
+});
+
 it("refuses to store what Lockstep decided not to keep", () => {
   for (const [table, ...columns] of [
     [sessions, "ip_address", "user_agent"],
@@ -108,7 +113,7 @@ it("refuses to store what Lockstep decided not to keep", () => {
 });
 
 it("has an index for every lookup and clean-up of short-lived rows", () => {
-  const indexed = [sessions, accounts, verifications, rateLimits].map((table) =>
+  const indexed = [sessions, accounts, verifications, rateLimits, endedGrants].map((table) =>
     getTableConfig(table).indexes.map((index) => index.config.name),
   );
   expect(indexed).toEqual([
@@ -116,5 +121,6 @@ it("has an index for every lookup and clean-up of short-lived rows", () => {
     ["accounts_user_id_idx"],
     ["verifications_identifier_idx"],
     ["rate_limits_reset_at_idx"],
+    ["ended_grants_ended_at_idx"],
   ]);
 });
