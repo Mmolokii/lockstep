@@ -428,7 +428,13 @@ describe("sync server walking skeleton", () => {
       const lines: Record<string, unknown>[] = [];
       const reader = createInterface({ input: child.stdout as NodeJS.ReadableStream });
       reader.on("line", (line) => lines.push(JSON.parse(line) as Record<string, unknown>));
-      await eventually(() => lines.some((l) => l.msg === "listening"), "the listening line");
+      const proc = child;
+      const isListening = () => {
+        if (proc.exitCode !== null) throw new Error(`the server exited with ${proc.exitCode}`);
+        return lines.some((l) => l.msg === "listening");
+      };
+      // Starting a process can take seconds on a busy CI runner, and isn't what these tests measure.
+      await eventually(isListening, "the listening line", 10_000);
       const port = (lines.find((l) => l.msg === "listening") as { port: number }).port;
       return { port, lines, proc: child };
     }
