@@ -7,7 +7,6 @@ import type { Role } from "@lockstep/db/schema";
 import { useState } from "react";
 import { BUTTON, FIELD } from "../../api.ts";
 import { closing, useChange } from "../../use-change.ts";
-import { people } from "./share-links.tsx";
 
 interface Props {
   projectId: string;
@@ -187,7 +186,7 @@ function Confirm({
             onChange={(event) => setRevoke(event.currentTarget.checked)}
           />
           Also revoke the link they joined by
-          {others > 0 && `, which removes ${people(others)} more`}
+          {others > 0 && `, which removes ${others} more ${others === 1 ? "person" : "people"}`}
         </label>
       )}
       <button

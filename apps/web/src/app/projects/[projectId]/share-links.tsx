@@ -14,7 +14,7 @@ interface Props {
 
 /** The same on the server and in every browser, whatever their language. */
 const day = (date: Date) => date.toISOString().slice(0, 10);
-export const people = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
+const people = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
 
 export function ShareLinks({ projectId, links }: Props) {
   const { busy, message, setMessage, error, run } = useChange(projectId);
