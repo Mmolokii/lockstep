@@ -70,8 +70,9 @@ test("injected markup runs nothing", async ({ page }) => {
       <a id="link" href="javascript:void(window.ran = 'link')">link</a>
       <style>h1 { display: none }</style>`;
     document.body.append(div);
-    const inline = document.createElement("script");
-    inline.textContent = "window.ran = 'inline'";
+    const inline = document
+      .createRange()
+      .createContextualFragment("<script>ran = 'inline'</script>");
     const elsewhere = document.createElement("script");
     elsewhere.src = "https://example.com/x.js";
     document.body.append(inline, elsewhere);
