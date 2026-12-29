@@ -32,6 +32,8 @@ const refused: Record<PathProblem, string[]> = {
     // 128 characters, 256 bytes.
     "é".repeat(128),
     [long, long, long, long, long, "a".repeat(MAX_FILE_PATH_BYTES - 5 * 201 + 1)].join("/"),
+    // 605 characters, 1205 bytes.
+    Array(6).fill("é".repeat(100)).join("/"),
     "a/".repeat(1_000_000),
   ],
   "hidden character": ["a\0.ts", "a\nb", "gpj\u202etxt.exe", "a\u200b.ts", "a\ud83d"],
