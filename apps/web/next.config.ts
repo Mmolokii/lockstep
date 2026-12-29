@@ -25,8 +25,13 @@ const config: NextConfig = {
   // so `next build` doesn't need to run a second, older type checker.
   typescript: { ignoreBuildErrors: true },
   async headers() {
-    // Pages get a policy of their own from src/proxy.ts.
-    return [{ source: "/:path*", headers: securityHeaders(policyFromEnv(process.env)) }];
+    // Fixed when the app is built, so turbo.json has to name what's read here
+    // (check-pipeline.test.mjs). Pages get a policy of their own from src/proxy.ts.
+    const { https } = policyFromEnv({
+      VERCEL: process.env.VERCEL,
+      LOCKSTEP_HTTPS: process.env.LOCKSTEP_HTTPS,
+    });
+    return [{ source: "/:path*", headers: securityHeaders({ https }) }];
   },
 };
 
