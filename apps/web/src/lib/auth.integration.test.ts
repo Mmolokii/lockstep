@@ -162,6 +162,12 @@ describe("signing in", () => {
     expect(await client.db.select().from(users)).toHaveLength(2);
   });
 
+  it("drops hidden characters from a name, so it can't be shown as another", async () => {
+    const browser = new Browser();
+    await browser.signIn({ ...ANA, name: "\u202eanA\u200b \0" });
+    expect((await browser.user())?.name).toBe("anA");
+  });
+
   it("goes back with an error when GitHub or the person refuses", async () => {
     const browser = new Browser();
     const state = (await browser.start()).searchParams.get("state");

@@ -24,7 +24,10 @@
 | Share links: 128 random bits, stored only as a hash, never sent in a URL; expiry, revoking, and a removed person can't come back by one | ✅ #76 | `links.integration.test.ts` in `packages/db` and `apps/web`; `share-links.spec.ts` checks every address the browser requests |
 | Ending access at once: open sockets close, old tokens are refused, and a lost notice is caught within a minute. Notices are signed and can't pass for tokens | ✅ #77 | `members.integration.test.ts` in `apps/web` (real routes, real sync server); `notices.test.ts`; `ended-grants.test.ts`; [ADR 0019](adr/0019-end-access-with-a-signed-notice-and-a-check.md) |
 | Only an owner changes roles or removes people, checked again under a lock. A project always keeps an owner | ✅ #77 | `members.integration.test.ts` in `packages/db` (two owners at the same moment) |
-| Strict CSP, CSRF, input validation | ⏳ M5 | #78 |
+| Strict CSP: a page runs only our own files, and inline code with that response's nonce. Everything else (API answers, files) can load and run nothing | ✅ #78 | `security.spec.ts` injects scripts, handlers, a frame, a link and a style in all three browsers; [ADR 0020](adr/0020-a-nonce-on-every-page-and-no-strict-dynamic.md) |
+| CSRF: a request that changes something needs our `Origin` and a JSON body | ✅ #71, checked in #78 | "another site" and "no origin" in `projects.integration.test.ts`; also in `links`, `rooms` and `auth` |
+| Input: every body has a strict schema and a size limit. Names from people and from GitHub can't hold invisible or reordering characters | ✅ #71, #78 | `project-input.test.ts`, `names.test.ts`, `auth.integration.test.ts` |
+| File paths stay inside the project on Windows, macOS and Linux | 🟡 #78 | The check is built: `file-path.ts`, with a property test. **Nothing takes a path yet**; the file tree (#84) and the zip download must call it |
 | STRIDE threat model | ✅ v1 | [RFC 0003](rfcs/0003-auth-and-access.md#threat-model-stride) |
 
 ## Review structure (M8)

@@ -12,6 +12,8 @@ if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
 const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // Signing in locally uses 127.0.0.1, and `next dev` trusts only localhost by default.
+  allowedDevOrigins: ["127.0.0.1"],
   // Workspace packages export TypeScript source (ADR 0002); Next compiles them.
   transpilePackages: [
     "@lockstep/db",

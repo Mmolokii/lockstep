@@ -59,7 +59,8 @@ pnpm --filter @lockstep/web build && pnpm --filter @lockstep/web start
 
 Open http://127.0.0.1:3000, sign in, go to `/scratch` and press **New shared document**. It makes a project with one document. Open the same address in another browser where you're signed in with the same account; inviting other people is #76. The header reads **Synced** once the server has acknowledged every local edit.
 
-- **After changing `SYNC_PUBLIC_URL`, rebuild the web app.** The addresses a page may connect to (the CSP's `connect-src`) are fixed at build time.
+- **After changing `SYNC_PUBLIC_URL`, restart the web app.** It also sets which address a page may connect to (the CSP's `connect-src`).
+- **Part of a page doesn't work, and the browser's console mentions "Content Security Policy":** the page tried to run a script or style that isn't a file of ours and has no nonce. Load it from a file, or give it the nonce ([ADR 0020](adr/0020-a-nonce-on-every-page-and-no-strict-dynamic.md)). Don't loosen the policy.
 - **The header never gets past "Reconnecting":** usually the two servers have different keys, and the sync server logs `connection.auth_failed` with `bad-signature` or `unknown-key`. Run `pnpm keys:dev --force` and restart both.
 - **"Access removed" or "Signed out":** `web` refused a token, and the page has stopped trying. Reload once that's put right. Edits are still in the browser.
 - **"Room not found":** the document was deleted, or the two servers use different databases.

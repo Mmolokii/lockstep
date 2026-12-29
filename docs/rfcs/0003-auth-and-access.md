@@ -282,7 +282,7 @@ Every browser keeps a full copy of the documents it opened, in IndexedDB.
 | **T1** | Viewer sends raw edits, or edits inside a sync step 2 | Checked on every message, before anything is applied | #74, `verify viewer-rejected` (#103) |
 | **T2** | Editor writes into another project's document | Token per document; role from the document's own project | #72 |
 | **T3** | Removed member keeps editing | Notice, 60 s check, ended grants refused, hourly re-authentication | #77 |
-| **T4** | File name such as `../../x` escapes the zip, or runs as HTML | Validated on input, checked again when the zip is made, escaped on output | #78 |
+| **T4** | File name such as `../../x` escapes the zip, or runs as HTML | Validated on input, checked again when read from the tree (other browsers write it) and when the zip is made, escaped on output | #78 (the check), #84 (the file tree) |
 | **R1** | "I didn't remove her" | Audit entry in the same transaction as the change; `web` can't edit entries | #80 |
 | **I1** | Guessed or leaked share link | 128 random bits, after the `#`, hashed, revocable | #76 |
 | **I2** | Secrets in logs | IDs and sizes only; tokens never in a query string or path | Log tests in `apps/sync`; #76 |
