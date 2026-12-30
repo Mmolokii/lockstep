@@ -214,10 +214,14 @@ describe("deleting a project", () => {
           }),
         ),
       ];
-      await expect.poll(() => written).toBeGreaterThan(3);
-      expect(await remove(projectId)).toMatchObject({ reason: "deleted" });
-      deleted = true;
-      await Promise.all(working);
+      try {
+        await expect.poll(() => written).toBeGreaterThan(3);
+        expect(await remove(projectId)).toMatchObject({ reason: "deleted" });
+      } finally {
+        // Also when it fails, or these would never stop.
+        deleted = true;
+        await Promise.all(working);
+      }
       expect(await everything()).toEqual({ ...before, users: people });
     }
   });
