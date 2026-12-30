@@ -51,7 +51,7 @@ The sync server checks a room token once, when a socket connects ([ADR 0006](000
 - **A lost notice costs up to a minute.** `lockstep_sync_grants_ended_total{source="check"}` counts those. Anything above 0 is worth a look.
 - **If the sync server can't reach Postgres either,** access lasts until the hourly check. `lockstep_sync_grant_check_age_seconds` shows it.
 - **Migrations must run before the sync server starts.** Without the table, no document opens (1013).
-- **Everything that ends access must record it.** `packages/db` does it in `endGrants`; #79 (deleting a project) must call it too. Nothing in the database enforces this.
+- **Everything that ends access must record it.** `packages/db` does it in `endGrants`, for a deleted project too (#79). Nothing in the database enforces this.
 - **The database can sleep** while nobody is connected.
 - **With several servers (M7),** a notice reaches only one. It has to pass it on; each server's own check already covers the rest.
 - **How we'd know this was wrong:** the `check` count keeps rising, so notices are routinely lost, or reading once a minute costs more than expected ([#55](https://github.com/Mmolokii/lockstep/issues/55)).
