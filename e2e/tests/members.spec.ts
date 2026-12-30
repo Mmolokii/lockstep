@@ -1,37 +1,8 @@
-import { type Browser, expect, type Page, test } from "@playwright/test";
-import { createRoom, openRoom, status } from "../support/room.ts";
+import { expect, test } from "@playwright/test";
+import { newPage, together } from "../support/members.ts";
+import { openRoom, status } from "../support/room.ts";
 import { documentText, editor } from "../support/scratch.ts";
 import { signIn } from "../support/sign-in.ts";
-
-const newPage = async (browser: Browser) => (await browser.newContext()).newPage();
-
-/** An owner on their project's page, and an editor who joined by link and has its document open. */
-async function together(page: Page, browser: Browser) {
-  await signIn(page);
-  const docId = await createRoom(page);
-  await expect(status(page)).toHaveText("Synced");
-  await page.goto("/");
-  await page.getByRole("link", { name: "Shared document" }).click();
-  await page.getByLabel("People who join can").selectOption("edit");
-  await page.getByRole("button", { name: "Create link" }).click();
-  await expect(page.getByLabel("Copy this link now")).toHaveValue(/\/join#[\w-]{22}$/);
-  const link = await page.getByLabel("Copy this link now").inputValue();
-
-  const other = await newPage(browser);
-  const { login } = await signIn(other);
-  await other.goto(link);
-  await other.getByRole("button", { name: "Join project" }).click();
-  await expect(other.getByText("Your role: editor")).toBeVisible();
-  const projectUrl = other.url();
-  await openRoom(other, docId);
-  await editor(other).click();
-  await other.keyboard.type("mine ");
-  await expect(status(other)).toHaveText("Synced");
-  await page.reload();
-  const row = page.getByRole("listitem").filter({ hasText: `(${login})` });
-  await expect(row).toContainText("editor");
-  return { docId, link, other, row, projectUrl };
-}
 
 test("a role change reaches an open document, both ways", async ({ page, browser }) => {
   const { docId, other, row } = await together(page, browser);
