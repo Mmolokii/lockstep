@@ -12,6 +12,7 @@ export function useChange(projectId: string) {
   /**
    * Sends one change, then shows the page as it is now, or goes to `next`: never
    * both, because a refresh can win over leaving the page. Undefined if it was refused.
+   * An empty `path` is the project itself.
    */
   const run = async <T>(
     method: "POST" | "PATCH" | "DELETE",
@@ -24,7 +25,7 @@ export function useChange(projectId: string) {
     setError(undefined);
     setMessage(undefined);
     try {
-      const response = await send(method, `projects/${projectId}/${path}`, body);
+      const response = await send(method, `projects/${projectId}${path && `/${path}`}`, body);
       if (response.ok) {
         const answer = (await response.json()) as T;
         if (next === undefined) router.refresh();
