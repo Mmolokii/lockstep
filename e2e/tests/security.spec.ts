@@ -31,7 +31,7 @@ test("every page has its own nonce, on every script, and is never stored", async
     seen.add(nonce);
 
     const html = await response.text();
-    const scripts = html.match(/<script\b[^>]*>/g) ?? [];
+    const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
     expect(scripts.length, path).toBeGreaterThan(0);
     for (const tag of scripts) expect(tag, path).toContain(`nonce="${nonce}"`);
     expect(html).not.toContain("chosen");
