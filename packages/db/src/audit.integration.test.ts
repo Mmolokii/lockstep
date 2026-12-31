@@ -250,6 +250,26 @@ describe("the audit log", () => {
     expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 
+  it("says when something happened, not when it was asked for", async () => {
+    await add(ben, "viewer");
+    let waiting: Promise<unknown> | undefined;
+    const released = await admin.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT 1 FROM projects WHERE id = ${project} FOR UPDATE`);
+      waiting = setRole(ben, "editor");
+      const blocked = sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      await expect.poll(async () => (await admin.db.execute(blocked)).rowCount).toBe(1);
+      const { rows } = await tx.execute<{ now: string }>(
+        sql`SELECT clock_timestamp()::text AS now`,
+      );
+      return new Date(rows[0]?.now as string);
+    });
+    await waiting;
+    const [entry] = await read();
+    expect(entry?.action).toBe("member.role-changed");
+    expect(entry?.createdAt.getTime()).toBeGreaterThanOrEqual(released.getTime());
+  });
+
   it("is read newest first, a part at a time, for one project", async () => {
     await create("Other");
     for (const name of ["a", "b", "c"]) await rename(name);
