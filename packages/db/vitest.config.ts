@@ -15,6 +15,7 @@ export default defineConfig({
         "src/**/*.test.ts",
         "src/migrate.ts",
         "src/store.ts",
+        "src/audit.ts",
         "src/client.ts",
         "src/documents.ts",
         "src/grants.ts",

@@ -19,9 +19,8 @@ export interface AuditEvent {
 export async function record(
   tx: Transaction,
   { projectId, by }: { projectId: string; by: string },
-  ...events: readonly AuditEvent[]
+  ...events: [AuditEvent, ...AuditEvent[]]
 ): Promise<void> {
-  if (events.length === 0) return;
   await tx.insert(auditLog).values(
     events.map(({ action, target, details = {} }) => ({
       projectId,
