@@ -9,12 +9,13 @@ const ROOT = new URL("../..", import.meta.url).pathname;
 // Unit tests never shell out to real pnpm or Docker: `docker info` alone can take seconds on CI runners.
 const fakeCommands: CommandRunner = (cmd) =>
   cmd === "pnpm" ? "12.23.0" : cmd === "docker" ? "29.0.0" : null;
-const cli = (...args: string[]) =>
+const cliWith = (env: NodeJS.ProcessEnv, ...args: string[]) =>
   spawnSync(process.execPath, ["verify/src/cli.ts", ...args], {
     cwd: ROOT,
     encoding: "utf8",
-    env: { ...process.env },
+    env: { ...process.env, ...env },
   });
+const cli = (...args: string[]) => cliWith({}, ...args);
 
 describe("verify CLI exit codes", () => {
   it("list exits 0 and shows every scenario", () => {
@@ -24,11 +25,14 @@ describe("verify CLI exit codes", () => {
     expect(r.stdout).toContain("#103");
   });
 
-  it("a pending scenario exits 2 and prints what it will check", () => {
-    const r = cli("smoke");
-    expect(r.status).toBe(2);
-    expect(r.stdout).toContain("GET SMOKE_WEB_URL returns 200");
-    expect(r.stdout).toContain("PENDING smoke (exit 2)");
+  it("a deploy whose settings are missing exits 1, without needing Postgres or Redis here", () => {
+    const nowhere = "postgres://x:x@127.0.0.1:1/x";
+    const env = { SMOKE_WEB_URL: "", DATABASE_URL: nowhere, REDIS_URL: "redis://127.0.0.1:1" };
+    const r = cliWith(env, "smoke");
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("SMOKE_WEB_URL, SMOKE_SYNC_URL, SMOKE_RELEASE");
+    expect(r.stdout).not.toContain("precondition");
+    expect(r.stdout).toContain("FAIL smoke (exit 1)");
   });
 
   it("all accounts for every scenario, and exits 1 only if an active one failed", () => {
@@ -56,7 +60,7 @@ describe("verify CLI exit codes", () => {
   it("check-registry --offline exits 0 for the current registry", () => {
     const r = cli("check-registry", "--offline");
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("skipped (--offline)");
+    expect(r.stdout).toContain("smoke: required components exist");
   });
 });
 

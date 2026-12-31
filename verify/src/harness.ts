@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -26,6 +26,8 @@ type Ctx = Pick<ScenarioContext, "config" | "teardown" | "random">;
 export interface ServerProcess {
   readonly port: number;
   readonly keys: KeyPair;
+  /** Undefined when documents are kept in memory. */
+  readonly databaseUrl: string | undefined;
   /** Creates an empty document, as `web` would, and returns its ID. */
   newDocument(): Promise<string>;
   /** False once the process has exited, for any reason. */
@@ -39,8 +41,19 @@ async function freshDatabase(ctx: Ctx, baseUrl: string): Promise<string> {
   return database.url;
 }
 
+/** Stops a process at once, and waits until it has gone. */
+export async function killAndWait(proc: ChildProcess): Promise<void> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  const exited = once(proc, "exit");
+  proc.kill("SIGKILL");
+  await exited;
+}
+
 /** Starts `apps/sync` as its own process on free ports, with its own key pair and database. */
-export async function startServer(ctx: Ctx): Promise<ServerProcess> {
+export async function startServer(
+  ctx: Ctx,
+  env: Readonly<Record<string, string>> = {},
+): Promise<ServerProcess> {
   const keys = generateKeyPair("verify");
   const { databaseUrl } = ctx.config;
   const database = databaseUrl === undefined ? undefined : await freshDatabase(ctx, databaseUrl);
@@ -61,15 +74,11 @@ export async function startServer(ctx: Ctx): Promise<ServerProcess> {
         // Shorter than the default 500 ms: a scenario makes hundreds of saves, one after another.
         SYNC_FLUSH_INTERVAL_MS: "25",
         ...storage,
+        ...env,
       },
       stdio: ["ignore", "pipe", "pipe"],
     }),
-    async (proc) => {
-      if (proc.exitCode !== null || proc.signalCode !== null) return;
-      const exited = once(proc, "exit");
-      proc.kill("SIGKILL");
-      await exited;
-    },
+    killAndWait,
   );
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
@@ -95,6 +104,7 @@ export async function startServer(ctx: Ctx): Promise<ServerProcess> {
   return {
     port,
     keys,
+    databaseUrl: database,
     newDocument,
     running: () => child.exitCode === null && child.signalCode === null,
   };
@@ -120,13 +130,26 @@ export interface Client {
   synced(): Promise<void>;
 }
 
-/** A production SyncClient on a real socket, with its frames recorded. Connects at once. */
+/** A client of a server this scenario started, with a token of its own. */
 export function openClient(
   ctx: Ctx,
   server: ServerProcess,
   docId: string,
   name: string,
   role: "editor" | "viewer" = "editor",
+): Client {
+  return openSocket(ctx, {
+    url: `ws://127.0.0.1:${server.port}`,
+    docId,
+    name,
+    token: () => tokenFor(server.keys, docId, role, { sub: name }),
+  });
+}
+
+/** A production SyncClient on a real socket, with its frames recorded. Connects at once. */
+export function openSocket(
+  ctx: Pick<Ctx, "teardown" | "random">,
+  { url, docId, name, token }: { url: string; docId: string; name: string; token: () => string },
 ): Client {
   const doc = new Y.Doc();
   // Yjs breaks ties between concurrent inserts by client ID: seeded, so a replay is exact.
@@ -159,10 +182,10 @@ export function openClient(
   const sync = ctx.teardown.add(
     `client ${name}`,
     new SyncClient({
-      url: `ws://127.0.0.1:${server.port}`,
+      url,
       docId,
       doc,
-      token: () => tokenFor(server.keys, docId, role, { sub: name }),
+      token,
       socket,
       random: ctx.random,
     }),

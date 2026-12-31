@@ -91,14 +91,15 @@ jobs:
       - name: Integration tests (real WebSockets, Postgres, Redis)
         run: pnpm test:integration
 
+      # Before the scenarios: `smoke` runs the production build of web.
+      - name: Build
+        run: pnpm build
+
       - name: Verify scenarios and registry
         run: pnpm verify all
 
       - name: Scenario registry (pending scenarios need open issues)
         run: pnpm verify check-registry
-
-      - name: Build
-        run: pnpm build
 
       - name: Bundle-size budgets
         run: pnpm check:budgets

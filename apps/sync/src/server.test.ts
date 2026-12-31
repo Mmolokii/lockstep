@@ -413,6 +413,11 @@ describe("health endpoints (#39, ADR 0012)", () => {
     expect(await res.json()).toEqual({ status: "ok" });
   });
 
+  it("/healthz says which commit is running, when it was told", async () => {
+    server = await startSyncServer({ port: 0, verifier, release: "abc123" });
+    expect(await (await get("/healthz")).json()).toEqual({ status: "ok", release: "abc123" });
+  });
+
   it("/readyz is true until a drain begins", async () => {
     server = await startSyncServer({ port: 0, verifier });
     const res = await get("/readyz");

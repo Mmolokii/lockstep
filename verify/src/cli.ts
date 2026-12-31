@@ -62,7 +62,8 @@ async function runScenario(s: Scenario, seed: number): Promise<Outcome> {
   const { outcome, checks } = await executeScenario(s, {
     config,
     seed,
-    preflight: () => preflight(config, ROOT),
+    preflight: () =>
+      preflight(config, ROOT, { remote: s.name === "smoke" && config.smoke !== undefined }),
   });
   print("  checked:", checks);
   return outcome;

@@ -59,6 +59,6 @@ Every v1 feature: how a user reaches it, how to drive it without a browser, its 
 |---|---|---|---|---|
 | Documents survive a restart | Not user-facing | Exit test (#184) and crash tests (#66) in `packages/sync-client`; outage test (#65) in `apps/sync` | ✅ M4 | Close every tab first: an open tab, or a browser's own copy (IndexedDB), would refill the document and hide a loss. |
 | Environment check | — | `verify doctor` | ✅ | Port checks fail if a dev server is already running. That's correct, not flaky. |
-| Deployed environment works | After each deploy | `verify smoke` *(pending #52)* | ⚪ M3.5 | Deploys fail while smoke is pending; that's the gate working. |
+| Deployed environment works | After each deploy, before production | `verify smoke`; its failures in `smoke.test.ts` | 🟡 M3.5: built and required on every PR (#52); nothing is deployed yet | Opens a real document with a token GitHub vouched for ([ADR 0021](adr/0021-let-github-vouch-for-the-smoke-test.md)). Signing in isn't covered. |
 | Zero-downtime deploys | Merge to `main` | Drill in #53; drain tested in `apps/sync` (SIGTERM against a real process) | 🟡 M3: drain built (#38); deploy drill M3.5 | Drain closes with 1012 and clients reconnect with jitter. A 1006 during a deploy means the drain didn't run. |
 | Horizontal scaling | — | Chaos test *(M7)* | ⚪ M7 | Pub/sub is at-most-once; state-vector reconciliation repairs drift (ADR 0007). |

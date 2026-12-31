@@ -37,3 +37,4 @@ Numbers are assigned in order. **Before taking a number, check the reserved list
 | [0018](0018-check-a-writer-epoch-on-every-write.md) | A writer epoch, checked on every write to a document | Accepted |
 | [0019](0019-end-access-with-a-signed-notice-and-a-check.md) | End access with a signed notice, and a check in Postgres behind it | Accepted |
 | [0020](0020-a-nonce-on-every-page-and-no-strict-dynamic.md) | A nonce on every page, and no `'strict-dynamic'` | Accepted |
+| [0021](0021-let-github-vouch-for-the-smoke-test.md) | GitHub's ID token, not a stored secret, lets the smoke test in | Accepted |

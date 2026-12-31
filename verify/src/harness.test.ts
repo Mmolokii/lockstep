@@ -8,7 +8,8 @@ import { scenarios } from "./scenarios.ts";
 describe("active scenarios", () => {
   // Real processes and sockets, but no Postgres or Redis, so the fast tests run
   // without them. `pnpm verify all`, also a CI step, runs these with Postgres.
-  const active = scenarios.filter((s) => s.status === "active");
+  // The smoke test needs a built web app and Postgres; smoke.test.ts covers its other half.
+  const active = scenarios.filter((s) => s.status === "active" && s.name !== "smoke");
   it.each(active.map((s) => [s.name, s] as const))(
     "%s passes with a fixed seed",
     async (_name, scenario) => {

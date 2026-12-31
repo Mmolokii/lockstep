@@ -15,6 +15,8 @@ export interface SyncConfig {
   heartbeatMs: number;
   drainBudgetMs: number;
   publicKeys: Map<string, KeyObject>;
+  /** The commit this was built from, for /healthz to report. */
+  release: string | undefined;
   logLevel: LogLevel;
   metricsPort: number;
   metricsHost: string;
@@ -83,6 +85,7 @@ export function loadConfig(env: Env): SyncConfig {
     heartbeatMs: integer(env, "SYNC_HEARTBEAT_MS", DEFAULTS.heartbeatMs, 1),
     drainBudgetMs: integer(env, "SYNC_DRAIN_BUDGET_MS", DEFAULTS.drainBudgetMs, 1),
     publicKeys: parsePublicKeys(keys),
+    release: env.LOCKSTEP_RELEASE || undefined,
     logLevel: logLevel(env),
     metricsPort: integer(env, "SYNC_METRICS_PORT", 9464, 0),
     metricsHost: env.SYNC_METRICS_HOST || "127.0.0.1",
