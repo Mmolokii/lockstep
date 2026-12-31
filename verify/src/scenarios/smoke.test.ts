@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type RequestListener } from "node:http";
 import { createTokenVerifier, startSyncServer } from "@lockstep/sync";
-import { generateKeyPair, tokenFor } from "@lockstep/sync/testing";
+import { connectClient, generateKeyPair, tokenFor } from "@lockstep/sync/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../config.ts";
 import { executeScenario } from "../runner.ts";
@@ -34,6 +34,8 @@ interface Faults {
   givesTokensToAnyone?: boolean;
   refusesUs?: boolean;
   noIdToken?: boolean;
+  /** The document changes between the edit and the next person opening it. */
+  changesTheEdit?: boolean;
 }
 
 async function deploy(faults: Faults = {}): Promise<NodeJS.ProcessEnv> {
@@ -48,6 +50,15 @@ async function deploy(faults: Faults = {}): Promise<NodeJS.ProcessEnv> {
   const docId = randomUUID();
   const signer = faults.wrongKey ? generateKeyPair() : keys;
   const page = faults.page ?? { status: 200, body: '<h1 class="x">Lockstep</h1>' };
+  if (faults.changesTheEdit) {
+    const other = connectClient({ port: sync.port, docId, token: tokenFor(keys, docId) });
+    await other.handshake;
+    const text = other.doc.getText("content");
+    text.observe((_, { local }) => {
+      if (!local) text.insert(0, "x");
+    });
+    closing.push(async () => other.close());
+  }
   let audience: string | null = null;
   const web = await listen((req, res) => {
     if (req.url !== "/api/smoke/token") {
@@ -100,6 +111,11 @@ describe("smoke, against a deployment", () => {
 
   it.each<[string, Faults, string]>([
     ["an error page", { page: { status: 500, body: "" } }, "The home page is Lockstep's"],
+    [
+      "the right page with an error",
+      { page: { status: 503, body: "<h1>Lockstep</h1>" } },
+      "The home page is Lockstep's",
+    ],
     ["another site", { page: { status: 200, body: "Hi" } }, "The home page is Lockstep's"],
     ["a login page in front", { page: { status: 302, body: "" } }, "The home page is Lockstep's"],
     ["an old sync server", { syncRelease: "0ld" }, "Both run the commit being deployed"],
@@ -123,6 +139,11 @@ describe("smoke, against a deployment", () => {
     expect(outcome).toBe("fail");
     expect(failed[0]?.detail).toContain("writer to be synced");
   }, 20_000);
+
+  it("fails when the next person gets something else", async () => {
+    const { failed } = await run(await deploy({ changesTheEdit: true }));
+    expect(failed.map((c) => c.name)).toEqual(["Someone who opens the document next gets it"]);
+  });
 
   it("fails when GitHub gives no ID token", async () => {
     const { failed } = await run(await deploy({ noIdToken: true }));
