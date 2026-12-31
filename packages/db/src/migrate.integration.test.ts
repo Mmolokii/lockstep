@@ -55,6 +55,7 @@ describe("migrateDatabase", () => {
     expect(await migrateDatabase(database.url)).toEqual(all);
     expect(await tables()).toEqual([
       "accounts",
+      "audit_log",
       "doc_snapshots",
       "doc_updates",
       "documents",

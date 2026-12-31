@@ -44,6 +44,7 @@ describe("the database roles", () => {
   it("lets web manage people and projects, but not read what documents hold", async () => {
     expect(await grants("lockstep_web")).toEqual({
       accounts: EVERYTHING,
+      audit_log: "SELECT INSERT",
       doc_snapshots: "",
       doc_updates: "",
       documents: "SELECT INSERT DELETE",
@@ -62,6 +63,7 @@ describe("the database roles", () => {
   it("lets sync save documents, and nothing else", async () => {
     expect(await grants("lockstep_sync")).toEqual({
       accounts: "",
+      audit_log: "",
       doc_snapshots: "SELECT INSERT DELETE",
       doc_updates: "SELECT INSERT DELETE",
       documents: "SELECT",
@@ -85,6 +87,9 @@ describe("the database roles", () => {
       "SELECT token FROM sessions",
       "SELECT email FROM users",
       "SELECT token_hash FROM share_links",
+      // Would hide who did something, or blame someone else.
+      "SELECT actor_id FROM audit_log",
+      "INSERT INTO audit_log (project_id, actor_id, action, target_type, target_id, details) VALUES (gen_random_uuid(), gen_random_uuid(), 'project.deleted', 'project', gen_random_uuid(), '{}')",
       // Would let someone removed back in, or shut others out.
       "DELETE FROM ended_grants",
       "INSERT INTO ended_grants (grant_id, reason) VALUES (gen_random_uuid(), 'removed')",
@@ -97,6 +102,22 @@ describe("the database roles", () => {
     ]) {
       await expect(sync.query(attempt), attempt).rejects.toMatchObject(denied);
     }
+  });
+
+  it("lets nobody but the owner of the database change the audit log", async () => {
+    await web.query(
+      "INSERT INTO audit_log (project_id, actor_id, action, target_type, target_id, details) VALUES (gen_random_uuid(), gen_random_uuid(), 'project.created', 'project', gen_random_uuid(), '{}')",
+    );
+    for (const client of [web, sync]) {
+      for (const attempt of [
+        "UPDATE audit_log SET actor_id = gen_random_uuid()",
+        "DELETE FROM audit_log",
+        "TRUNCATE audit_log",
+      ]) {
+        await expect(client.query(attempt), attempt).rejects.toMatchObject(denied);
+      }
+    }
+    expect((await owner.query("SELECT 1 FROM audit_log")).rowCount).toBe(1);
   });
 
   it("can't be logged in to directly", async () => {

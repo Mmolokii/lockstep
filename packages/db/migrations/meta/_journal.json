@@ -50,6 +50,13 @@
       "when": 1798522040376,
       "tag": "0006_ended-grants",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798703624174,
+      "tag": "0007_audit-log",
+      "breakpoints": true
     }
   ]
 }

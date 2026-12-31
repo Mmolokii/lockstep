@@ -9,8 +9,8 @@ export const runtime = "nodejs";
 export const PATCH = changeProject(
   "project.rename",
   { limit: { name: "rename", window: 60, max: 30 }, body: projectInput },
-  async ({ server, project, body }) => {
-    await renameProject(server.db, project.id, body.name);
+  async ({ server, user, project, body }) => {
+    await renameProject(server.db, { projectId: project.id, by: user.id, name: body.name });
     return new Response(null, { status: 204 });
   },
 );

@@ -67,7 +67,7 @@ describe("projects", () => {
   it("renames one project and no other", async () => {
     const ana = await person("Ana");
     const [a, b] = [await create(ana, "A"), await create(ana, "B")];
-    await renameProject(client.db, a, "New");
+    await renameProject(client.db, { projectId: a, by: ana, name: "New" });
     expect((await listProjects(client.db, ana)).map((p) => [p.id, p.name])).toEqual([
       [b, "B"],
       [a, "New"],
