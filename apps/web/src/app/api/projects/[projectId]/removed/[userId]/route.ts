@@ -11,8 +11,9 @@ export const runtime = "nodejs";
 export const DELETE = changeProject(
   "members.manage",
   { limit: MEMBERS_LIMIT, body: emptyInput },
-  async ({ server, project, params: { userId } }) => {
-    const lifted = isUuid(userId) && (await unblock(server.db, { projectId: project.id, userId }));
+  async ({ server, user, project, params: { userId } }) => {
+    const lifted =
+      isUuid(userId) && (await unblock(server.db, { projectId: project.id, by: user.id, userId }));
     return lifted
       ? Response.json({ ok: true })
       : Response.json({ error: "not found" }, { status: 404 });

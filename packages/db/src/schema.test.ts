@@ -8,6 +8,7 @@ import { MIGRATIONS_FOLDER, readMigrations } from "./files.ts";
 import { planMigrations } from "./plan.ts";
 import {
   accounts,
+  auditLog,
   docSnapshots,
   docUpdates,
   documents,
@@ -96,8 +97,9 @@ it("ends the access a link gave when the link is deleted", () => {
   expect(toLink.map((key) => key.onDelete)).toEqual(["cascade"]);
 });
 
-it("keeps ended access after the project and the person are gone", () => {
-  expect(getTableConfig(endedGrants).foreignKeys).toEqual([]);
+it("keeps ended access and the audit log after the project and the person are gone", () => {
+  for (const table of [endedGrants, auditLog])
+    expect(getTableConfig(table).foreignKeys).toEqual([]);
 });
 
 it("refuses to store what Lockstep decided not to keep", () => {

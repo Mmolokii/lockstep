@@ -67,7 +67,7 @@ const join = async (userId: string, { secret }: { secret: string }) =>
 const invitation = (userId: string, { secret }: { secret: string }) =>
   findInvitation(client.db, { secret, userId });
 const revoke = async (linkId: string, projectId = project) =>
-  (await revokeLink(client.db, { projectId, linkId }))?.grantIds.length;
+  (await revokeLink(client.db, { projectId, by: ana, linkId }))?.grantIds.length;
 async function membership(userId: string) {
   const [row] = await client.db
     .select()
@@ -236,7 +236,7 @@ describe("revoking a link", () => {
     await join(cat, b);
     await setRole(dan, "editor");
     const [bens, cats] = [await membership(ben), await membership(cat)];
-    expect(await revokeLink(client.db, { projectId: project, linkId: a.id })).toEqual({
+    expect(await revokeLink(client.db, { projectId: project, by: ana, linkId: a.id })).toEqual({
       reason: "removed",
       grantIds: [bens?.grantId],
     });

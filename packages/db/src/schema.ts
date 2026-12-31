@@ -10,6 +10,7 @@ import {
   customType,
   index,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -272,4 +273,49 @@ export const endedGrants = pgTable(
     index("ended_grants_ended_at_idx").on(t.endedAt),
     check("ended_grants_reason", sql`${t.reason} IN ('removed', 'changed', 'deleted')`),
   ],
+);
+
+/** What the audit log records. The part before the dot says what the target is. */
+export type AuditAction =
+  | "project.created"
+  | "project.renamed"
+  | "project.deleted"
+  | "member.joined"
+  | "member.left"
+  | "member.removed"
+  | "member.role-changed"
+  | "member.unblocked"
+  | "link.created"
+  | "link.revoked";
+
+/** Only roles and IDs: no names, contents, addresses or link secrets (RFC 0003). */
+export interface AuditDetails {
+  /** The role someone got or had, or that a link gives. */
+  readonly role?: Role;
+  /** For a new role: the one before. */
+  readonly from?: Role;
+  /** The link this happened by. */
+  readonly linkId?: string;
+}
+
+/**
+ * Who did what in a project (RFC 0003). `web` can only add and read, so a bug
+ * there can't rewrite it. It outlives the project and the people, so nothing
+ * here refers to one.
+ */
+export const auditLog = pgTable(
+  "audit_log",
+  {
+    /** In the order things happened within a project, because each change locks the project first. */
+    id: bigint({ mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    projectId: uuid("project_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    action: text().$type<AuditAction>().notNull(),
+    targetType: text("target_type").notNull(),
+    targetId: uuid("target_id").notNull(),
+    details: jsonb().$type<AuditDetails>().notNull(),
+    /** Not `now()`, which is when the transaction began: it may have waited for a lock since. */
+    createdAt: time("created_at").notNull().default(sql`clock_timestamp()`),
+  },
+  (t) => [index("audit_log_project_id_idx").on(t.projectId, t.id)],
 );

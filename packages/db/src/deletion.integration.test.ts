@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { listAudit } from "./audit.ts";
 import { createDatabase, type DatabaseClient } from "./client.ts";
 import { addDocument } from "./documents.ts";
 import { createLink, joinByLink } from "./links.ts";
@@ -13,6 +14,7 @@ import { asRole, createTestDatabase, type TestDatabase } from "./testing.ts";
 
 /** Tables that outlive a project on purpose, and why. */
 const KEPT: Record<string, string> = {
+  audit_log: "it says who deleted the project (RFC 0003)",
   ended_grants: "the sync server reads there that the access ended (RFC 0003)",
 };
 
@@ -158,6 +160,17 @@ describe("deleting a project", () => {
         .map((g) => g.grantId)
         .sort(),
     ).toEqual(members.map((m) => m.grantId).sort());
+  });
+
+  it("keeps the audit log, which ends with who deleted it", async () => {
+    const { projectId } = await fill();
+    const read = () => listAudit(client.db, { projectId, limit: 99 });
+    const before = await read();
+    expect(before.length).toBeGreaterThan(4);
+    await remove(projectId);
+    const [last, ...rest] = await read();
+    expect(last).toMatchObject({ action: "project.deleted", actorId: ana, targetId: projectId });
+    expect(rest).toEqual(before);
   });
 
   // The route checked the role already, but this may have waited for a change to it.

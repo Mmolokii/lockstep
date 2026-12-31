@@ -1,4 +1,5 @@
-import { and, asc, count, desc, eq } from "drizzle-orm";
+import { and, asc, count, desc, eq, ne } from "drizzle-orm";
+import { record } from "./audit.ts";
 import type { Database } from "./client.ts";
 import { type EndedAccess, endGrants, lockProject } from "./grants.ts";
 import { projectMembers, projects, type Role, users } from "./schema.ts";
@@ -37,6 +38,11 @@ export async function createProject(
     const [project] = await tx.insert(projects).values({ name }).returning({ id: projects.id });
     if (project === undefined) throw new Error("creating a project returned no row");
     await tx.insert(projectMembers).values({ projectId: project.id, userId, role: "owner" });
+    await record(
+      tx,
+      { projectId: project.id, by: userId },
+      { action: "project.created", target: project.id },
+    );
     return project.id;
   });
 }
@@ -80,8 +86,21 @@ export function listMembers(db: Database, projectId: string): Promise<Member[]> 
     .orderBy(asc(projectMembers.createdAt), asc(users.id));
 }
 
-export async function renameProject(db: Database, projectId: string, name: string): Promise<void> {
-  await db.update(projects).set({ name }).where(eq(projects.id, projectId));
+/** Renames a project. The log says that it was, not what it was called. */
+export function renameProject(
+  db: Database,
+  { projectId, by, name }: { projectId: string; by: string; name: string },
+): Promise<void> {
+  return db.transaction(async (tx) => {
+    // This locks the row too. The same name again isn't a change.
+    const renamed = await tx
+      .update(projects)
+      .set({ name })
+      .where(and(eq(projects.id, projectId), ne(projects.name, name)))
+      .returning({ id: projects.id });
+    if (renamed.length === 0) return;
+    await record(tx, { projectId, by }, { action: "project.renamed", target: projectId });
+  });
 }
 
 /**
@@ -105,6 +124,7 @@ export function deleteProject(
       .where(eq(projectMembers.projectId, projectId))
       .returning({ grantId: projectMembers.grantId });
     await tx.delete(projects).where(eq(projects.id, projectId));
+    await record(tx, { projectId, by }, { action: "project.deleted", target: projectId });
     // Last, because a big project takes a while, and the sync server looks for
     // access that ended in the past minute.
     return endGrants(

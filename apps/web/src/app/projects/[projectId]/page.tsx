@@ -73,6 +73,11 @@ export default async function ProjectPage({ params }: Props) {
         manage={can(project.role, "members.manage") ? { links, removed } : undefined}
       />
       {can(project.role, "links.manage") && <ShareLinks projectId={project.id} links={links} />}
+      {can(project.role, "audit.read") && (
+        <a href={`/projects/${project.id}/audit`} className="self-start underline">
+          Audit log
+        </a>
+      )}
       {can(project.role, "project.delete") && (
         <DeleteProject
           projectId={project.id}

@@ -10,9 +10,9 @@ export const runtime = "nodejs";
 export const DELETE = changeProject(
   "links.manage",
   { limit: { name: "revoke", window: 60, max: 30 }, body: emptyInput },
-  async ({ server, project, params: { linkId } }) => {
+  async ({ server, user, project, params: { linkId } }) => {
     const ended = isUuid(linkId)
-      ? await revokeLink(server.db, { projectId: project.id, linkId })
+      ? await revokeLink(server.db, { projectId: project.id, by: user.id, linkId })
       : undefined;
     if (ended === undefined) return Response.json({ error: "not found" }, { status: 404 });
     return Response.json({

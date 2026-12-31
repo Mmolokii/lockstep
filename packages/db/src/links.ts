@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { and, asc, count, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { record } from "./audit.ts";
 import type { Database } from "./client.ts";
 import { type EndedAccess, endGrants, lockProject, type Transaction } from "./grants.ts";
 import {
@@ -73,6 +74,11 @@ export function createLink(
       })
       .returning({ id: shareLinks.id });
     if (link === undefined) throw new Error("creating a link returned no row");
+    await record(
+      tx,
+      { projectId, by: userId },
+      { action: "link.created", target: link.id, details: { role } },
+    );
     return { id: link.id, secret };
   });
 }
@@ -98,20 +104,34 @@ export function listLinks(db: Database, projectId: string): Promise<ShareLink[]>
 /** Deletes a link and the access it gave. Returns the access that ended; undefined if there's no such link. */
 export function revokeLink(
   db: Database,
-  { projectId, linkId }: { projectId: string; linkId: string },
+  { projectId, by, linkId }: { projectId: string; by: string; linkId: string },
 ): Promise<EndedAccess | undefined> {
   return db.transaction(async (tx) => {
     await lockProject(tx, projectId);
     const removed = await tx
       .delete(projectMembers)
       .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.linkId, linkId)))
-      .returning({ grantId: projectMembers.grantId });
-    const links = await tx
+      .returning({
+        grantId: projectMembers.grantId,
+        userId: projectMembers.userId,
+        role: projectMembers.role,
+      });
+    const [link] = await tx
       .delete(shareLinks)
       .where(and(eq(shareLinks.projectId, projectId), eq(shareLinks.id, linkId)))
-      .returning({ id: shareLinks.id });
+      .returning({ role: shareLinks.role });
     // Nobody can have joined by a link of another project, so nothing was removed either.
-    if (links.length === 0) return undefined;
+    if (link === undefined) return undefined;
+    await record(
+      tx,
+      { projectId, by },
+      { action: "link.revoked", target: linkId, details: { role: link.role } },
+      ...removed.map(({ userId, role }) => ({
+        action: "member.removed" as const,
+        target: userId,
+        details: { role, linkId },
+      })),
+    );
     return endGrants(
       tx,
       "removed",
@@ -193,11 +213,26 @@ export function joinByLink(
     const { userId } = who;
     if (link.effect === "join") {
       await tx.insert(projectMembers).values({ projectId, userId, role, linkId });
+      await record(
+        tx,
+        { projectId, by: userId },
+        { action: "member.joined", target: userId, details: { role, linkId } },
+      );
     } else if (link.effect === "raise") {
       await tx
         .update(projectMembers)
         .set({ grantId: randomUUID(), role, linkId })
         .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, userId)));
+      await record(
+        tx,
+        { projectId, by: userId },
+        {
+          action: "member.role-changed",
+          target: userId,
+          // Only a viewer can get more from a link.
+          details: { from: "viewer", role, linkId },
+        },
+      );
     }
     const replaced = link.effect === "raise" && link.grantId ? [link.grantId] : [];
     return { projectId, ended: await endGrants(tx, "changed", replaced) };

@@ -300,7 +300,7 @@ Assets to protect: **document contents** (which may include secrets people paste
 | Projects, members, share links | Postgres | Until deleted |
 | Document updates and snapshots | Postgres | Updates compacted into snapshots; all deleted with the project |
 | Versions | Postgres | Until deleted, or a configured cap per document |
-| Audit log | Postgres | Retention to be set with the privacy notice |
+| Audit log (who did what in a project: IDs and roles, no names or contents) | Postgres | A year, also after the project is deleted. Nothing deletes old entries yet (#197) |
 | Logs | Logging platform | Short retention (e.g. 14–30 days); never contain document contents |
 
 ### Backups and disaster recovery
@@ -313,7 +313,7 @@ Assets to protect: **document contents** (which may include secrets people paste
 
 - **Data minimisation:** collect only what's needed to run the product.
 - **Deletion:** deleting a project or account removes all related data, including documents, updates, snapshots and versions.
-  - **Projects (#79):** gone from the database at once, with no undo. What outlives one: the IDs of the access that ended, for a day (`ended_grants`), and database backups, for as long as the plan keeps them. Members' browsers keep their own copy of documents they opened until they sign out.
+  - **Projects (#79):** gone from the database at once, with no undo. What outlives one: the IDs of the access that ended, for a day (`ended_grants`), the audit log (IDs and roles only), and database backups, for as long as the plan keeps them. Members' browsers keep their own copy of documents they opened until they sign out.
   - **Accounts:** not built yet.
 - **South Africa's POPIA** (Protection of Personal Information Act) applies to personal information of South African users. Publish a short privacy notice that says what's collected, why, and how to request deletion. Get proper advice before any commercial use.
 

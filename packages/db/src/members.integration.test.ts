@@ -88,8 +88,8 @@ describe("removing someone", () => {
       { userId: ben, name: "ben", githubLogin: "ben" },
     ]);
 
-    expect(await unblock(client.db, { projectId: project, userId: ben })).toBe(true);
-    expect(await unblock(client.db, { projectId: project, userId: ben })).toBe(false);
+    expect(await unblock(client.db, { projectId: project, by: ana, userId: ben })).toBe(true);
+    expect(await unblock(client.db, { projectId: project, by: ana, userId: ben })).toBe(false);
     // Lifting it doesn't add them. Joining gives them a new grant: the old one stays ended.
     expect(await roleOf(ben)).toBeUndefined();
     await join(ben, secret);
@@ -160,7 +160,7 @@ describe("changing a role", () => {
     await setRole(ben, "viewer");
     await join(ben, editor.secret);
     expect(await roleOf(ben)).toBe("viewer");
-    await revokeLink(client.db, { projectId: project, linkId: viewer.id });
+    await revokeLink(client.db, { projectId: project, by: ana, linkId: viewer.id });
     expect(await roleOf(ben)).toBe("viewer");
   });
 
@@ -171,7 +171,7 @@ describe("changing a role", () => {
     expect(await setRole(ben, "viewer")).toEqual({ reason: "changed", grantIds: [] });
     expect(await membership(ben)).toEqual({ ...before, linkId: null });
     expect(await ended()).toEqual([]);
-    await revokeLink(client.db, { projectId: project, linkId: id });
+    await revokeLink(client.db, { projectId: project, by: ana, linkId: id });
     expect(await roleOf(ben)).toBe("viewer");
   });
 

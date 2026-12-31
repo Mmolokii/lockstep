@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, count, eq } from "drizzle-orm";
+import { record } from "./audit.ts";
 import type { Database } from "./client.ts";
 import { type EndedAccess, endGrants, lockProject, type Transaction } from "./grants.ts";
 import { projectBlocks, projectMembers, type Role, users } from "./schema.ts";
@@ -58,6 +59,8 @@ export function removeMember(db: Database, target: Target): Promise<EndedAccess 
     if (await isLastOwner(tx, projectId, member.role)) return "last-owner";
     await tx.delete(projectMembers).where(row(projectId, userId));
     await tx.insert(projectBlocks).values({ projectId, userId }).onConflictDoNothing();
+    const details = { role: member.role };
+    await record(tx, target, { action: "member.removed", target: userId, details });
     return endGrants(tx, "removed", [member.grantId]);
   });
 }
@@ -73,6 +76,8 @@ export function leaveProject(
     if (member === undefined) return "not-found";
     if (await isLastOwner(tx, projectId, member.role)) return "last-owner";
     await tx.delete(projectMembers).where(row(projectId, userId));
+    const details = { role: member.role };
+    await record(tx, { projectId, by: userId }, { action: "member.left", target: userId, details });
     return endGrants(tx, "removed", [member.grantId]);
   });
 }
@@ -89,7 +94,15 @@ export function changeRole(
   return db.transaction(async (tx) => {
     const member = await lockAndFind(tx, target);
     if (typeof member === "string") return member;
+    const changed = {
+      action: "member.role-changed",
+      target: userId,
+      details: { from: member.role, role },
+    } as const;
     if (role === member.role) {
+      // Already the owner's choice: nothing changes.
+      if (member.linkId === null) return endGrants(tx, "changed", []);
+      await record(tx, target, changed);
       // The same access as before, so nobody has to reconnect.
       await tx.update(projectMembers).set({ linkId: null }).where(row(projectId, userId));
       return endGrants(tx, "changed", []);
@@ -99,6 +112,7 @@ export function changeRole(
       .update(projectMembers)
       .set({ grantId: randomUUID(), role, linkId: null })
       .where(row(projectId, userId));
+    await record(tx, target, changed);
     return endGrants(tx, "changed", [member.grantId]);
   });
 }
@@ -120,13 +134,15 @@ export function listRemoved(db: Database, projectId: string): Promise<RemovedPer
 }
 
 /** Lets a removed person join by a link again. Doesn't add them. False if they weren't blocked. */
-export async function unblock(
-  db: Database,
-  { projectId, userId }: { projectId: string; userId: string },
-): Promise<boolean> {
-  const lifted = await db
-    .delete(projectBlocks)
-    .where(and(eq(projectBlocks.projectId, projectId), eq(projectBlocks.userId, userId)))
-    .returning({ userId: projectBlocks.userId });
-  return lifted.length > 0;
+export function unblock(db: Database, { projectId, by, userId }: Target): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    const lifted = await tx
+      .delete(projectBlocks)
+      .where(and(eq(projectBlocks.projectId, projectId), eq(projectBlocks.userId, userId)))
+      .returning({ userId: projectBlocks.userId });
+    if (lifted.length === 0) return false;
+    await record(tx, { projectId, by }, { action: "member.unblocked", target: userId });
+    return true;
+  });
 }
