@@ -26,14 +26,14 @@
     "yjs": "13.6.33"
   },
   "devDependencies": {
-    "@types/node": "^24.19.3",
+    "@types/node": "^24.19.5",
     "@types/pg": "8.23.1",
     "@types/ws": "8.18.2",
     "@vitest/coverage-v8": "5.1.2",
     "esbuild": "0.28.2",
     "fast-check": "4.11.0",
     "pg": "8.23.1",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
 }
