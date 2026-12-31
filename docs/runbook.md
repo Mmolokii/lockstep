@@ -63,7 +63,7 @@ Open http://127.0.0.1:3000, sign in, go to `/scratch` and press **New shared doc
 - **Part of a page doesn't work, and the browser's console mentions "Content Security Policy":** the page tried to run a script or style that isn't a file of ours and has no nonce. Load it from a file, or give it the nonce ([ADR 0020](adr/0020-a-nonce-on-every-page-and-no-strict-dynamic.md)). Don't loosen the policy.
 - **The header never gets past "Reconnecting":** usually the two servers have different keys, and the sync server logs `connection.auth_failed` with `bad-signature` or `unknown-key`. Run `pnpm keys:dev --force` and restart both.
 - **"Access removed" or "Signed out":** `web` refused a token, and the page has stopped trying. Reload once that's put right. Edits are still in the browser.
-- **"Room not found":** the document was deleted, or the two servers use different databases.
+- **"Room not found":** the document's project was deleted, or the two servers use different databases. An owner can delete a project for good; only a backup could bring it back, and there are none until the hosted database (#50).
 - **A document from before projects** (a `/scratch?doc=` link made before M5) answers 404. Its rows are still in the database, but nobody can be given access to it.
 - **Two machines:** opening `http://<host-ip>:3000` no longer works, because signing in needs HTTPS except on `127.0.0.1`. An SSH tunnel for ports 3000 and 4444 should do (`ssh -L 3000:127.0.0.1:3000 -L 4444:127.0.0.1:4444 <host>`), so that each machine uses `127.0.0.1`. Not tried yet.
 

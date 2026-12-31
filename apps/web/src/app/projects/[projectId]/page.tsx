@@ -10,6 +10,7 @@ import { can } from "../../../lib/roles.ts";
 import { getServer } from "../../../lib/server.ts";
 import { isUuid } from "../../../lib/uuid.ts";
 import { ProjectNameForm } from "../../project-name-form.tsx";
+import { DeleteProject } from "./delete-project.tsx";
 import { Members } from "./members.tsx";
 import { ShareLinks } from "./share-links.tsx";
 
@@ -72,6 +73,13 @@ export default async function ProjectPage({ params }: Props) {
         manage={can(project.role, "members.manage") ? { links, removed } : undefined}
       />
       {can(project.role, "links.manage") && <ShareLinks projectId={project.id} links={links} />}
+      {can(project.role, "project.delete") && (
+        <DeleteProject
+          projectId={project.id}
+          documents={files.length}
+          others={members.length - 1}
+        />
+      )}
     </main>
   );
 }

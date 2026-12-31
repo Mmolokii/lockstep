@@ -1,5 +1,6 @@
 import { and, asc, count, desc, eq } from "drizzle-orm";
 import type { Database } from "./client.ts";
+import { type EndedAccess, endGrants, lockProject } from "./grants.ts";
 import { projectMembers, projects, type Role, users } from "./schema.ts";
 
 // Every read here starts from the membership row of the person asking, so a
@@ -81,4 +82,35 @@ export function listMembers(db: Database, projectId: string): Promise<Member[]> 
 
 export async function renameProject(db: Database, projectId: string, name: string): Promise<void> {
   await db.update(projects).set({ name }).where(eq(projects.id, projectId));
+}
+
+/**
+ * Deletes a project and everything in it, for good. The foreign keys do the
+ * rest: documents, their updates and snapshots, links and blocks. Someone
+ * writing at that moment finds no document, so nothing comes back (RFC 0002).
+ */
+export function deleteProject(
+  db: Database,
+  { projectId, by }: { projectId: string; by: string },
+): Promise<EndedAccess | "not-found" | "forbidden"> {
+  return db.transaction(async (tx) => {
+    if (!(await lockProject(tx, projectId))) return "not-found";
+    const [asking] = await tx
+      .select({ role: projectMembers.role })
+      .from(projectMembers)
+      .where(and(eq(projectMembers.projectId, projectId), eq(projectMembers.userId, by)));
+    if (asking?.role !== "owner") return "forbidden";
+    const members = await tx
+      .delete(projectMembers)
+      .where(eq(projectMembers.projectId, projectId))
+      .returning({ grantId: projectMembers.grantId });
+    await tx.delete(projects).where(eq(projects.id, projectId));
+    // Last, because a big project takes a while, and the sync server looks for
+    // access that ended in the past minute.
+    return endGrants(
+      tx,
+      "deleted",
+      members.map((member) => member.grantId),
+    );
+  });
 }
