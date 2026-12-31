@@ -24,6 +24,8 @@ export interface SyncServerOptions {
   ratePerSecond?: number;
   rateBurst?: number;
   maxBufferedBytes?: number;
+  /** The commit this was built from. The deploy checks that /healthz says so (ADR 0021). */
+  release?: string | undefined;
   /** Where documents are saved. Omit it to keep them only in memory. */
   store?: DocumentStore | undefined;
   /** The longest an edit waits before it is written (RFC 0002). */
@@ -206,7 +208,7 @@ export async function startSyncServer(options: SyncServerOptions): Promise<SyncS
     const draining = drainPromise !== undefined;
     const [status, body] =
       path === "/healthz"
-        ? [200, { status: "ok" }]
+        ? [200, { status: "ok", release: options.release }]
         : draining
           ? [503, { ready: false, reason: "draining" }]
           : [200, { ready: true }];

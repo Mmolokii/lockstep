@@ -55,6 +55,34 @@ describe("workflows", () => {
     });
   }
 
+  it("deploy.yml: production waits for a smoke test of staging, with every setting it needs", () => {
+    const text = workflows.find((w) => w.name === "deploy.yml").text;
+    const [, staging, production] = text.split(/^ {2}(?:staging|production):$/m);
+    assert.match(production, /^ {4}needs: staging$/m);
+    for (const job of [staging, production]) {
+      const steps = job.split(/^ {6}- /m);
+      const smoke = steps.pop();
+      assert.match(smoke, /run: pnpm verify smoke\n/, "the smoke test must be the last step");
+      for (const name of ["SMOKE_WEB_URL", "SMOKE_SYNC_URL", "SMOKE_RELEASE"]) {
+        assert.match(smoke, new RegExp(`^ {10}${name}: `, "m"));
+      }
+      assert.match(job, /^ {6}id-token: write$/m);
+      const deploys = steps.filter((s) => / deploy --/.test(s));
+      assert.equal(deploys.length, 2);
+      for (const s of deploys) assert.match(s, /--env LOCKSTEP_RELEASE="\$GITHUB_SHA"/);
+      assert.doesNotMatch(job, /continue-on-error|\|\| true/);
+    }
+  });
+
+  it("web gives the smoke test's token to a workflow that exists", () => {
+    const source = readFileSync(new URL("../apps/web/src/lib/smoke.ts", import.meta.url), "utf8");
+    const file = /"\/\.github\/workflows\/(.+)@refs\/heads\/main"/.exec(source)?.[1];
+    assert.ok(
+      workflows.some((w) => w.name === file),
+      `${file} isn't a workflow`,
+    );
+  });
+
   it("the injection rule actually catches an interpolated PR title", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal GitHub expression is the test input
     assert.match("run: echo ${{ github.event.pull_request.title }}", UNTRUSTED);

@@ -69,7 +69,7 @@ Run one package's tests with `pnpm --filter @lockstep/<name> test`. Test files a
 | `offline-merge` | Offline edits merge cleanly on reconnect |
 | `viewer-rejected` | A viewer's raw edits close with 4403 and change nothing |
 | `malformed-message` | Fuzzed frames never crash the server |
-| `smoke` | Deployed environment answers end to end *(pending: #52)* |
+| `smoke` | Web and sync answer end to end. Tests the deployment in `SMOKE_*` if any is set; otherwise starts the production build here (needs `pnpm build`). See [ADR 0021](docs/adr/0021-let-github-vouch-for-the-smoke-test.md) |
 | `all` | Every active scenario |
 | `--seed <n>` | Replay a scenario run with the same random choices (the seed is printed on every run) |
 | `check-registry`, `check-contract`, `check-budgets` | Rule checks used by CI (`--offline` skips GitHub lookups locally) |

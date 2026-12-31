@@ -135,6 +135,23 @@ pnpm sync:up
 
 Merging to `main` runs `deploy.yml`: expand-only migration check → staging → smoke → production. Deploys stay off until the repository variable `DEPLOY_ENABLED=true` is set.
 
+**The smoke test** opens a document on the environment that was just deployed ([ADR 0021](adr/0021-let-github-vouch-for-the-smoke-test.md)). It uses no secret. Set these:
+
+| Where | Setting | Value |
+|---|---|---|
+| `web`, in each environment | `SMOKE_ENVIRONMENT` | `staging` or `production`, as the GitHub environment is called |
+| `web`, in each environment | `SMOKE_REPOSITORY_ID` | `gh api repos/Mmolokii/lockstep --jq .id` |
+| GitHub variables | `STAGING_WEB_URL`, `PRODUCTION_WEB_URL` | Exactly that environment's `BETTER_AUTH_URL` |
+| GitHub variables | `STAGING_SYNC_URL`, `PRODUCTION_SYNC_URL` | Exactly that environment's `SYNC_PUBLIC_URL` |
+
+| It says | Do this |
+|---|---|
+| `not set` | A variable above is missing, or the job lost `id-token: write` |
+| `Nobody gets a token without proof`: 404 | `SMOKE_ENVIRONMENT` and `SMOKE_REPOSITORY_ID` aren't set on `web` |
+| `This workflow gets one`: 401 | Look for `a smoke test was refused` in `web`'s log. It names the part that was wrong |
+| `Both run the commit being deployed` | A deploy didn't take, or an old machine still answers |
+| `waiting for writer to be synced` | The sync server refused `web`'s token: `ROOM_TOKEN_PRIVATE_KEY` and `ROOM_TOKEN_PUBLIC_KEYS` aren't a pair. Or it can't reach Postgres |
+
 ## Roll back · _not operational yet (M3.5)_
 
 - **Web:** promote the previous deployment in Vercel (instant).

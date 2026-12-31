@@ -7,6 +7,7 @@ const API = join(import.meta.dirname, "..", "app");
 /** Routes that do their own checks, and why. */
 const EXCEPTIONS: Record<string, string> = {
   "api/auth/[...path]/route.ts": "better-auth checks the origin and limits requests",
+  "api/smoke/token/route.ts": "GitHub's signed statement takes the session's place (ADR 0021)",
 };
 
 const files = globSync("**/route.{ts,tsx,js}", { cwd: API }).sort();

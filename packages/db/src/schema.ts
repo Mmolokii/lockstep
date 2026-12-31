@@ -41,7 +41,7 @@ export const documents = pgTable(
   "documents",
   {
     id: uuid().primaryKey(),
-    /** Empty only for documents from before projects. Nobody can open those (RFC 0003). */
+    /** Empty for documents from before projects, which nobody can open (RFC 0003), and the smoke test's (ADR 0021). */
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
     kind: text({ enum: DOCUMENT_KINDS }),
     /** Sequence number of the newest row in `doc_updates`. Counts per document, so a gap means lost data. */

@@ -110,12 +110,12 @@ export async function doctor(
   return checks;
 }
 
-/** The doctor checks an active scenario needs before it starts: Node, Postgres and Redis. */
+/** The doctor checks an active scenario needs before it starts: Node, and unless it only uses a deployment, Postgres and Redis. */
 export async function preflight(
   config: Config,
   root: string,
-  command: CommandRunner = runCommand,
+  { remote = false, command = runCommand }: { remote?: boolean; command?: CommandRunner } = {},
 ): Promise<Check[]> {
-  const keep = new Set(["Node version", "Postgres", "Redis"]);
+  const keep = new Set(remote ? ["Node version"] : ["Node version", "Postgres", "Redis"]);
   return (await doctor(config, root, command)).filter((c) => keep.has(c.name));
 }

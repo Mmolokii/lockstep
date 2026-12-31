@@ -1,3 +1,13 @@
+/** A deployment for `verify smoke` to test, as given: a missing setting is the scenario's to report. */
+export interface SmokeTarget {
+  readonly web: string | undefined;
+  readonly sync: string | undefined;
+  readonly release: string | undefined;
+  /** Where GitHub Actions hands out ID tokens, and the job's right to ask. */
+  readonly idTokenUrl: string | undefined;
+  readonly idTokenBearer: string | undefined;
+}
+
 /**
  * Configuration shared by every verify command. Values come from the
  * environment (a root `.env` is loaded if present), with defaults that match
@@ -10,6 +20,8 @@ export interface Config {
   readonly redis: { readonly host: string; readonly port: number };
   readonly ports: Readonly<Record<string, number>>;
   readonly repo: string;
+  /** Undefined: the smoke test starts the apps here instead. */
+  readonly smoke: SmokeTarget | undefined;
 }
 
 function hostPort(url: string | undefined, fallback: { host: string; port: number }) {
@@ -29,5 +41,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       "sync metrics (SYNC_METRICS_PORT)": Number(env.SYNC_METRICS_PORT ?? 9464),
     },
     repo: env.GITHUB_REPOSITORY ?? "Mmolokii/lockstep",
+    // Any one of them, even empty: a variable missing on GitHub arrives as "". It
+    // must fail the deploy, not quietly test a copy started here.
+    smoke: ["SMOKE_WEB_URL", "SMOKE_SYNC_URL", "SMOKE_RELEASE"].some((n) => env[n] !== undefined)
+      ? {
+          web: env.SMOKE_WEB_URL,
+          sync: env.SMOKE_SYNC_URL,
+          release: env.SMOKE_RELEASE,
+          idTokenUrl: env.ACTIONS_ID_TOKEN_REQUEST_URL,
+          idTokenBearer: env.ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+        }
+      : undefined,
   };
 }

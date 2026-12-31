@@ -68,6 +68,19 @@ export function addDocument(
   });
 }
 
+/**
+ * Makes sure the smoke test's document exists (ADR 0021). It's in no project, so
+ * nobody can open it by being in one. False if the ID is a project's document.
+ */
+export async function addSmokeDocument(db: Database, id: string): Promise<boolean> {
+  await db.insert(documents).values({ id }).onConflictDoNothing();
+  const [found] = await db
+    .select({ projectId: documents.projectId })
+    .from(documents)
+    .where(eq(documents.id, id));
+  return found !== undefined && found.projectId === null;
+}
+
 /** The IDs of a project's files, oldest first. Check that the person asking is in it first. */
 export async function listFiles(db: Database, projectId: string): Promise<string[]> {
   const rows = await db

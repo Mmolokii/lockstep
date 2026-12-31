@@ -2,6 +2,7 @@ import type { Config } from "./config.ts";
 import type { Check } from "./report.ts";
 import { malformedMessage } from "./scenarios/malformed-message.ts";
 import { offlineMerge } from "./scenarios/offline-merge.ts";
+import { smoke } from "./scenarios/smoke.ts";
 import { syncTwoClients } from "./scenarios/sync-two-clients.ts";
 import { viewerRejected } from "./scenarios/viewer-rejected.ts";
 import type { Teardown } from "./teardown.ts";
@@ -119,14 +120,16 @@ export const scenarios: readonly Scenario[] = [
     name: "smoke",
     summary: "A deployed environment answers end to end (deploy gate)",
     asserts: [
-      "GET SMOKE_WEB_URL returns 200 with the expected app shell",
-      "GET SMOKE_SYNC_URL/healthz and /readyz return 200",
-      "A WebSocket upgrade to SMOKE_SYNC_URL succeeds and a test room completes the two-step sync",
-      "The deployed release identifier matches the commit being deployed",
+      "The home page returns 200 with the expected app shell",
+      "The sync server's /healthz and /readyz return 200",
+      "Web gives a room token to the deploy workflow, proved by GitHub, and to nobody else",
+      "With that token, an edit to the test document is saved, and the next client gets it",
+      "Both apps report the commit being deployed",
     ],
     requires: ["apps/sync", "apps/web"],
     issue: 52,
-    status: "pending",
+    status: "active",
+    run: smoke,
   },
 ];
 
